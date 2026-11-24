@@ -4,7 +4,7 @@ import type { Sql } from '../../db.ts'
 import type { Docs, DocSummary } from '../../product/port.ts'
 import { DocsError } from '../../product/port.ts'
 import type { Commands } from '../../stack/commands.ts'
-import { findUserBySub } from '../users/handlers.ts'
+import { findUserByEmail, findUserBySub } from '../users/handlers.ts'
 
 export interface PointerRow {
   id: number
@@ -296,7 +296,11 @@ export const createEntryPoints = (deps: {
     if (owner) subs.add(owner)
     if (owner) {
       try {
-        for (const access of await docs.listAccesses(owner, docId)) if (access.sub) subs.add(access.sub)
+        for (const access of await docs.listAccesses(owner, docId)) {
+          // The accesses of Docs name people by e-mail, not by sub
+          const sub = access.sub ?? (access.email ? (await findUserByEmail(sql, access.email))?.sub : null)
+          if (sub) subs.add(sub)
+        }
       } catch (err) {
         if (!(err instanceof DocsError)) throw err
         logger.warn({ docId, status: err.status }, 'cannot list the accesses: holders only')

@@ -89,7 +89,8 @@ export class FakeDocs implements Docs {
     const result: AccessSummary[] = []
     for (let d: FakeDoc | undefined = doc; d; d = d.parentId ? this.docs.get(d.parentId) : undefined) {
       for (const [who, role] of d.accesses) {
-        result.push({ sub: who, email: this.users.get(who)?.email ?? null, role, documentId: d.id })
+        // As the API of Docs: people are named by e-mail, never by sub
+        result.push({ sub: null, email: this.users.get(who)?.email ?? null, role, documentId: d.id })
       }
     }
     return result
