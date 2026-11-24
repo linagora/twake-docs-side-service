@@ -10,6 +10,7 @@ import { createGrantSync } from './modules/grants/sync.ts'
 import { groupRoutes } from './modules/groups/handlers.ts'
 import { createEntryPoints } from './modules/pointers/entrypoints.ts'
 import { pointerRoutes } from './modules/pointers/handlers.ts'
+import { createResync } from './modules/resync/resync.ts'
 import { buildLanguageMapper, handleSettingsUpdated } from './modules/settings/handlers.ts'
 import { handleUserCreated } from './modules/users/handlers.ts'
 import { createDocsClient } from './product/api.ts'
@@ -52,8 +53,27 @@ const main = async () => {
   await health.listen({ port: config.HEALTH_PORT, host: '::' })
   await consumer.start()
 
+  // The net under lost events: once after the start, then every night
+  const resync = createResync({ sql, entryPoints, grants, logger })
+  const timers: NodeJS.Timeout[] = []
+  if (config.RESYNC_START_DELAY_SECONDS > 0) {
+    timers.push(
+      setTimeout(() => {
+        void resync.run().catch((err: unknown) => logger.error({ err }, 'resync failed'))
+        if (config.RESYNC_INTERVAL_SECONDS > 0) {
+          timers.push(
+            setInterval(() => {
+              void resync.run().catch((err: unknown) => logger.error({ err }, 'resync failed'))
+            }, config.RESYNC_INTERVAL_SECONDS * 1000)
+          )
+        }
+      }, config.RESYNC_START_DELAY_SECONDS * 1000)
+    )
+  }
+
   const shutdown = async () => {
     logger.info('stopping')
+    for (const timer of timers) clearTimeout(timer)
     await consumer.stop()
     await health.close()
     await sql.end({ timeout: 5 })

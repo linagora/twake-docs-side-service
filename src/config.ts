@@ -23,6 +23,10 @@ const schema = z.object({
   /** Workplace language codes to Docs ones, JSON object, over the defaults */
   LANGUAGE_MAP_OVERRIDES: z.string().default('{}'),
 
+  /** The resynchronisation runs this long after startup, then at this interval; 0 disables it */
+  RESYNC_START_DELAY_SECONDS: z.coerce.number().int().nonnegative().default(60),
+  RESYNC_INTERVAL_SECONDS: z.coerce.number().int().nonnegative().default(24 * 3600),
+
   LOG_LEVEL: z.enum(['trace', 'debug', 'info', 'warn', 'error', 'fatal']).default('info'),
   HEALTH_PORT: positiveInt.default(8080)
 })
