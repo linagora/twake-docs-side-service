@@ -4,7 +4,7 @@ import type { Docs } from '../../product/port.ts'
 
 /** `user.settings.updated` on the settings exchange, published by common settings. */
 export const settingsUpdated = z.object({
-  timestamp: z.number().optional(),
+  timestamp: z.union([z.number(), z.string()]).optional(),
   payload: z.object({
     email: z.string().email(),
     language: z.string().optional().nullable(),

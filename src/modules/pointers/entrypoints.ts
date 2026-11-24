@@ -18,7 +18,10 @@ export interface PointerRow {
   name: string | null
   role: string | null
   pending: string | null
+  updated_at: string
 }
+
+const STUCK_MS = 60_000
 
 export interface PointerOptions {
   suffix: string
@@ -169,7 +172,10 @@ export const createEntryPoints = (deps: {
     for (const [docId, doc] of wanted) {
       const row = byDoc.get(docId)
       const name = pointerName(doc.title, options.suffix)
-      if (!row) {
+      // A command the stack never answered (an instance that did not exist
+      // yet, a dead letter): asked again, the stack finds the file if it wrote it
+      const stuck = row && row.pending && !row.file_id && Date.now() - new Date(row.updated_at).getTime() > STUCK_MS
+      if (!row || stuck) {
         await ensure({ docId, instance: user.instance, sub, kind: 'personal', title: doc.title, role: doc.userRole })
       } else if (row.name !== name || row.role !== doc.userRole) {
         await ensure({

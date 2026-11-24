@@ -123,6 +123,9 @@ export const pointerRoutes = (deps: {
       await remember(doc)
       // The entry points of everyone with an access may have changed
       await entryPoints.recomputeAccessors(doc.id)
+      // Docs drops the direct accesses of a document moved into another tree:
+      // the ones its grants give are posed again (M4)
+      await grants.syncDocument(doc.id)
     },
     [DOCS.documentTrashed]: async (event) => {
       const doc = parse(document, event)
