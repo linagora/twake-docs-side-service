@@ -83,6 +83,16 @@ describe('document and file events', () => {
     expect(docs.docs.get('A')!.deleted).toBe(true)
   })
 
+  it('a trashed document with a subpage keeps the owner pointer in the trash of Drive (T1, T2)', async () => {
+    docs.addDoc('A1', 'A1', { parent: 'A' })
+    await handle(DOCS.documentCreated, { id: 'A1', title: 'A1', parent_id: 'A', creator: 'alice' })
+    await handle(DRIVE.fileTrashed, { id: 'file-alice.example-A', instance: 'alice.example', name: 'A.docs-note', metadata: { externalId: 'A' }, updated_by_apps: ['docs-side-service', 'drive'] })
+    await handle(DOCS.documentTrashed, { id: 'A', title: 'A', parent_id: null, creator: 'alice', deleted: true })
+    // The recompute of alice (holder of the subpage) does not remove her trashed pointer
+    expect(new Set((commands.ofType(REMOVE) as FileCommand[]).map((c) => c.instance))).toEqual(new Set(['bob.example']))
+    expect(await sql`select 1 from pointers where doc_id = 'A' and sub = 'alice'`).toHaveLength(1)
+  })
+
   it('a reader trashes their pointer: it comes back (T3)', async () => {
     await handle(DRIVE.fileTrashed, { id: 'file-bob.example-A', instance: 'bob.example', name: 'A.docs-note', metadata: { externalId: 'A' } })
     expect(docs.docs.get('A')!.deleted).toBe(false)

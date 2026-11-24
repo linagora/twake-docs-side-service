@@ -201,8 +201,17 @@ export const createEntryPoints = (deps: {
       }
     }
     for (const row of current) {
-      if (!wanted.has(row.doc_id)) await remove(row)
+      if (wanted.has(row.doc_id)) continue
+      // The owner's pointer of a document in the trash of Docs stays in the
+      // trash of Drive, to be restored from there (T2)
+      if (row.role === 'owner' && (await isDeleted(row.doc_id))) continue
+      await remove(row)
     }
+  }
+
+  const isDeleted = async (docId: string) => {
+    const rows = await sql<{ deleted: boolean }[]>`select deleted from documents where id = ${docId}`
+    return rows[0]?.deleted ?? false
   }
 
   const retitle = async (docId: string, title: string) => {
