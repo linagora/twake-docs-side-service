@@ -217,6 +217,7 @@ export const pointerRoutes = (deps: {
     },
     [DRIVE.fileTrashed]: async (event) => {
       const f = parse(file, event)
+      if (ownWrite(f)) return // the echo of a trash asked by the side service
       const row = await entryPoints.findByFile(f.instance, f.id)
       if (!row) return
       if (await isDeleted(row.doc_id)) return // the trash came from Docs
@@ -236,6 +237,7 @@ export const pointerRoutes = (deps: {
     },
     [DRIVE.fileRestored]: async (event) => {
       const f = parse(file, event)
+      if (ownWrite(f)) return
       const row = await entryPoints.findByFile(f.instance, f.id)
       if (!row) return
       if (!(await isDeleted(row.doc_id))) return // the restore came from Docs, or nothing to do

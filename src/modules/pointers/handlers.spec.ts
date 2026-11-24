@@ -56,7 +56,12 @@ describe('document and file events', () => {
     expect((commands.ofType(REMOVE) as FileCommand[]).map((c) => c.instance)).toEqual(['bob.example'])
     // Then the file.trashed echo of the owner's pointer changes nothing in Docs
     docs.calls = []
-    await handle(DRIVE.fileTrashed, { id: 'file-alice.example-A', instance: 'alice.example', name: 'A.docs-note', metadata: { externalId: 'A' } })
+    await handle(DRIVE.fileTrashed, { id: 'file-alice.example-A', instance: 'alice.example', name: 'A.docs-note', metadata: { externalId: 'A' }, updated_by_apps: ['docs-side-service'] })
+    expect(docs.calls.filter((c) => c.startsWith('trash'))).toEqual([])
+    // Even once Docs restored the document, the echo is still not a trash by alice
+    docs.docs.get('A')!.deleted = false
+    await sql`update documents set deleted = false where id = 'A'`
+    await handle(DRIVE.fileTrashed, { id: 'file-alice.example-A', instance: 'alice.example', name: 'A.docs-note', metadata: { externalId: 'A' }, updated_by_apps: ['docs-side-service'] })
     expect(docs.calls.filter((c) => c.startsWith('trash'))).toEqual([])
   })
 
