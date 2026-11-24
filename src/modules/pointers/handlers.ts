@@ -249,9 +249,9 @@ export const pointerRoutes = (deps: {
     },
     [DRIVE.fileTrashed]: async (event) => {
       const f = parse(file, event)
-      if (ownWrite(f)) return // the echo of a trash asked by the side service
       const row = await entryPoints.findByFile(f.instance, f.id)
       if (!row) return
+      if (await entryPoints.consumeEcho(row, 'trash')) return // asked by the side service
       if (await isDeleted(row.doc_id)) return // the trash came from Docs
       if (row.role !== 'owner' || row.kind !== 'personal') {
         // Only the owner trashes a document (T3, T7): the pointer comes back
@@ -269,9 +269,9 @@ export const pointerRoutes = (deps: {
     },
     [DRIVE.fileRestored]: async (event) => {
       const f = parse(file, event)
-      if (ownWrite(f)) return
       const row = await entryPoints.findByFile(f.instance, f.id)
       if (!row) return
+      if (await entryPoints.consumeEcho(row, 'restore')) return
       if (!(await isDeleted(row.doc_id))) return // the restore came from Docs, or nothing to do
       const actor = await actorOf(f)
       if (!actor) return

@@ -18,6 +18,8 @@ export interface PointerRow {
   name: string | null
   role: string | null
   pending: string | null
+  /** The last command sent for the file: its file event is an echo, not a gesture */
+  last_command: string | null
   updated_at: string
 }
 
@@ -61,6 +63,8 @@ export interface EntryPoints {
   reset(row: PointerRow): Promise<void>
   /** Put one pointer back out of the trash of Drive. */
   restorePointer(row: PointerRow): Promise<void>
+  /** Whether a trash or restore file event is the echo of the last command on the file. */
+  consumeEcho(row: PointerRow, command: 'trash' | 'restore'): Promise<boolean>
   /** Record a pointer another writer created for a document of this instance. */
   adopt(row: { docId: string; instance: string; sub: string | null; kind: string; fileId: string; dirId: string | null; name: string; role: string | null }): Promise<void>
 }
@@ -129,15 +133,22 @@ export const createEntryPoints = (deps: {
   const trashPointer = async (row: PointerRow) => {
     if (!row.file_id) return
     const requestId = randomUUID()
-    await sql`update pointers set pending = ${requestId}, updated_at = now() where id = ${row.id}`
+    await sql`update pointers set pending = ${requestId}, last_command = 'trash', updated_at = now() where id = ${row.id}`
     await commands.trash({ instance: row.instance, requestId, fileId: row.file_id })
   }
 
   const restorePointer = async (row: PointerRow) => {
     if (!row.file_id) return
     const requestId = randomUUID()
-    await sql`update pointers set pending = ${requestId}, updated_at = now() where id = ${row.id}`
+    await sql`update pointers set pending = ${requestId}, last_command = 'restore', updated_at = now() where id = ${row.id}`
     await commands.restore({ instance: row.instance, requestId, fileId: row.file_id })
+  }
+
+  /** The file event of the last command, once: the stack does not name the app that trashes or restores. */
+  const consumeEcho = async (row: PointerRow, command: 'trash' | 'restore') => {
+    if (row.last_command !== command) return false
+    await sql`update pointers set last_command = null where id = ${row.id}`
+    return true
   }
 
   const ownerOf = async (docId: string): Promise<string | null> => {
@@ -332,5 +343,5 @@ export const createEntryPoints = (deps: {
         file_id = excluded.file_id, dir_id = excluded.dir_id, name = excluded.name, pending = null, updated_at = now()`
   }
 
-  return { recompute, retitle, removeAll, place, ready, trashAll, restoreAll, recomputeAccessors, findByFile, reset, adopt, restorePointer }
+  return { recompute, retitle, removeAll, place, ready, trashAll, restoreAll, recomputeAccessors, findByFile, reset, adopt, restorePointer, consumeEcho }
 }

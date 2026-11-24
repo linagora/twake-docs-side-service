@@ -79,7 +79,8 @@ const SCHEMA = [
      root_ids text[] not null default '{}',
      name text not null default ''
    )`,
-  `alter table shared_drives add column if not exists name text not null default ''`
+  `alter table shared_drives add column if not exists name text not null default ''`,
+  `alter table pointers add column if not exists last_command text`
 ]
 
 export const connect = (url: string): Sql => postgres(url, { max: 5, onnotice: () => {} })

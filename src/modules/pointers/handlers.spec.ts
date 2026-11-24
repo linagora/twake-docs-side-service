@@ -60,11 +60,11 @@ describe('document and file events', () => {
     docs.calls = []
     await handle(DRIVE.fileTrashed, { id: 'file-alice.example-A', instance: 'alice.example', name: 'A.docs-note', metadata: { externalId: 'A' }, updated_by_apps: ['docs-side-service'] })
     expect(docs.calls.filter((c) => c.startsWith('trash'))).toEqual([])
-    // Even once Docs restored the document, the echo is still not a trash by alice
+    // Once Docs restored the document, a new file.trashed is a gesture of alice in Drive
     docs.docs.get('A')!.deleted = false
     await sql`update documents set deleted = false where id = 'A'`
-    await handle(DRIVE.fileTrashed, { id: 'file-alice.example-A', instance: 'alice.example', name: 'A.docs-note', metadata: { externalId: 'A' }, updated_by_apps: ['docs-side-service'] })
-    expect(docs.calls.filter((c) => c.startsWith('trash'))).toEqual([])
+    await handle(DRIVE.fileTrashed, { id: 'file-alice.example-A', instance: 'alice.example', name: 'A.docs-note', metadata: { externalId: 'A' }, updated_by_apps: ['docs-side-service', 'drive'] })
+    expect(docs.calls.filter((c) => c.startsWith('trash'))).toEqual(['trash:alice:A'])
   })
 
   it('a document restored in Docs: the owner pointer comes back, bob gets his entry point again (T2)', async () => {
