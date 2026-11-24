@@ -162,7 +162,9 @@ export const pointerRoutes = (deps: {
         insert into grants (grant_id, doc_id, source_kind, source_id, role)
         values (${g.grant_id}, ${g.document_id}, ${g.source_kind}, ${g.source_id}, ${g.role})
         on conflict (grant_id) do update set role = excluded.role`
-      await grants.syncDocument(g.document_id)
+      // A group also gets its member count on the grant
+      if (g.source_kind === 'group') await grants.syncGroup(g.source_id)
+      else await grants.syncDocument(g.document_id)
     },
     [DOCS.grantUpdated]: async (event) => {
       const g = parse(grant, event)
