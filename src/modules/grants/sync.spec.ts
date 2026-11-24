@@ -49,7 +49,7 @@ describe('grants: groups and shared drives', () => {
     const grants = createGrantSync({ sql, docs, logger: silentLogger })
     routes = {
       ...pointerRoutes({ sql, docs, entryPoints, grants, options, logger: silentLogger }),
-      ...groupRoutes({ sql, grants }),
+      ...groupRoutes({ sql, docs, grants }),
       ...driveRoutes({ sql, grants })
     }
     await sql`insert into users (sub, email, instance) values ('alice', 'alice@example.com', 'alice.example'),
@@ -92,6 +92,8 @@ describe('grants: groups and shared drives', () => {
     expect(docs.managed.get('A')).toEqual([{ email: 'bob@example.com', role: 'editor' }])
     await handle(PLATFORM.groupDeleted, { organizationId: 'acme', id: 'dev' })
     expect(docs.managed.get('A')).toEqual([{ email: 'bob@example.com', role: 'reader' }])
+    // The grant of the deleted group is removed from Docs: its line leaves the dialog (G8)
+    expect(docs.calls).toContain('ungrant:g2')
   })
 
   it('a document created in a shared drive is granted to the members of the drive', async () => {

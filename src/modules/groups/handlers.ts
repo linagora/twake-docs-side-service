@@ -3,6 +3,8 @@ import type { Sql } from '../../db.ts'
 import { MalformedEventError, type Incoming } from '../../events/envelope.ts'
 import { PLATFORM } from '../../events/topology.ts'
 import type { Handler } from '../../events/router.ts'
+import type { Docs } from '../../product/port.ts'
+import { DocsError } from '../../product/port.ts'
 import { groupDocId, type GrantSync } from '../grants/sync.ts'
 
 const member = z.object({
@@ -29,8 +31,8 @@ const parse = (event: Incoming) => {
  * service keeps their members by e-mail, the key it shares with Docs, and
  * unfolds the grants on them.
  */
-export const groupRoutes = (deps: { sql: Sql; grants: GrantSync }): Record<string, Handler> => {
-  const { sql, grants } = deps
+export const groupRoutes = (deps: { sql: Sql; docs: Docs; grants: GrantSync }): Record<string, Handler> => {
+  const { sql, docs, grants } = deps
 
   const addMembers = async (orgId: string, groupId: string, members: z.infer<typeof member>[]) => {
     for (const m of members) {
@@ -59,6 +61,14 @@ export const groupRoutes = (deps: { sql: Sql; grants: GrantSync }): Record<strin
       const g = parse(event)
       await sql`delete from group_members where group_id = ${g.groupId}`
       await sql`delete from groups where group_id = ${g.groupId}`
+      // The line leaves the share dialog (G8); the grant.deleted events take the accesses away
+      const rows = await sql<{ grant_id: string; doc_id: string }[]>`
+        select grant_id, doc_id from grants where source_kind = 'group' and source_id = ${g.groupId}`
+      for (const row of rows) {
+        await docs.deleteGrant(row.doc_id, row.grant_id).catch((err: unknown) => {
+          if (!(err instanceof DocsError) || err.status !== 404) throw err
+        })
+      }
       await grants.syncGroup(g.groupId)
     },
     [PLATFORM.groupMemberAdded]: async (event) => {

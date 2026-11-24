@@ -40,7 +40,7 @@ const main = async () => {
   const mapLanguage = buildLanguageMapper(JSON.parse(config.LANGUAGE_MAP_OVERRIDES) as Record<string, string>)
   const routes = {
     ...pointerRoutes({ sql, docs, entryPoints, grants, options, logger }),
-    ...groupRoutes({ sql, grants }),
+    ...groupRoutes({ sql, docs, grants }),
     ...driveRoutes({ sql, grants }),
     [PLATFORM.userCreated]: handleUserCreated({ sql, docs, entryPoints }),
     [PLATFORM.settingsUpdated]: handleSettingsUpdated({ docs, mapLanguage })
