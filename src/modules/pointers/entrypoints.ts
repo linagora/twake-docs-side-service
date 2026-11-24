@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { Logger } from 'pino'
 import type { Sql } from '../../db.ts'
 import type { Docs, DocSummary } from '../../product/port.ts'
+import { DocsError } from '../../product/port.ts'
 import type { Commands } from '../../stack/commands.ts'
 import { findUserBySub } from '../users/handlers.ts'
 
@@ -43,6 +44,22 @@ export interface EntryPoints {
   place(docId: string, title: string, role: string, sub: string, placement: { instance: string; dir_id: string }): Promise<void>
   /** A reply of the stack: the file of a command. */
   ready(reply: { requestId?: string; command: string; instance: string; fileId?: string; dirId?: string; externalId?: string; gone?: boolean }): Promise<void>
+  /** The document went to the trash of Docs: the owner's pointer and the ones in
+   * shared drives go to the trash of Drive, the others go. */
+  trashAll(docId: string): Promise<void>
+  /** The document came back from the trash of Docs: the owner's pointer comes
+   * back, everyone with an access gets their entry points again. */
+  restoreAll(docId: string): Promise<void>
+  /** Recompute the entry points of everyone with an access on the document. */
+  recomputeAccessors(docId: string): Promise<void>
+  /** The pointer row of a file, or null. */
+  findByFile(instance: string, fileId: string): Promise<PointerRow | null>
+  /** Bring a pointer back to the name and metadata the side service knows. */
+  reset(row: PointerRow): Promise<void>
+  /** Put one pointer back out of the trash of Drive. */
+  restorePointer(row: PointerRow): Promise<void>
+  /** Record a pointer another writer created for a document of this instance. */
+  adopt(row: { docId: string; instance: string; sub: string | null; kind: string; fileId: string; dirId: string | null; name: string; role: string | null }): Promise<void>
 }
 
 /**
@@ -104,6 +121,25 @@ export const createEntryPoints = (deps: {
     const requestId = randomUUID()
     await sql`update pointers set pending = ${requestId}, updated_at = now() where id = ${row.id}`
     await commands.remove({ instance: row.instance, requestId, fileId: row.file_id })
+  }
+
+  const trashPointer = async (row: PointerRow) => {
+    if (!row.file_id) return
+    const requestId = randomUUID()
+    await sql`update pointers set pending = ${requestId}, updated_at = now() where id = ${row.id}`
+    await commands.trash({ instance: row.instance, requestId, fileId: row.file_id })
+  }
+
+  const restorePointer = async (row: PointerRow) => {
+    if (!row.file_id) return
+    const requestId = randomUUID()
+    await sql`update pointers set pending = ${requestId}, updated_at = now() where id = ${row.id}`
+    await commands.restore({ instance: row.instance, requestId, fileId: row.file_id })
+  }
+
+  const ownerOf = async (docId: string): Promise<string | null> => {
+    const rows = await sql<{ creator: string | null }[]>`select creator from documents where id = ${docId}`
+    return rows[0]?.creator ?? null
   }
 
   const recompute = async (sub: string) => {
@@ -229,5 +265,66 @@ export const createEntryPoints = (deps: {
         pending = null, updated_at = now() where id = ${row.id}`
   }
 
-  return { recompute, retitle, removeAll, place, ready }
+  const trashAll = async (docId: string) => {
+    const rows = await sql<PointerRow[]>`select * from pointers where doc_id = ${docId}`
+    for (const row of rows) {
+      if (row.role === 'owner' || row.kind === 'shared_drive') await trashPointer(row)
+      else await remove(row)
+    }
+  }
+
+  const recomputeAccessors = async (docId: string) => {
+    const owner = await ownerOf(docId)
+    const subs = new Set<string>()
+    if (owner) subs.add(owner)
+    if (owner) {
+      try {
+        for (const access of await docs.listAccesses(owner, docId)) if (access.sub) subs.add(access.sub)
+      } catch (err) {
+        if (!(err instanceof DocsError)) throw err
+        logger.warn({ docId, status: err.status }, 'cannot list the accesses: holders only')
+      }
+    }
+    const holders = await sql<{ sub: string }[]>`
+      select distinct sub from pointers where kind = 'personal' and sub is not null and doc_id = ${docId}`
+    for (const h of holders) subs.add(h.sub)
+    for (const sub of subs) await recompute(sub)
+  }
+
+  const restoreAll = async (docId: string) => {
+    const rows = await sql<PointerRow[]>`select * from pointers where doc_id = ${docId}`
+    for (const row of rows) {
+      if (row.role === 'owner' || row.kind === 'shared_drive') await restorePointer(row)
+    }
+    await recomputeAccessors(docId)
+  }
+
+  const findByFile = async (instance: string, fileId: string) => {
+    const rows = await sql<PointerRow[]>`select * from pointers where instance = ${instance} and file_id = ${fileId}`
+    return rows[0] ?? null
+  }
+
+  const reset = async (row: PointerRow) => {
+    const title = (row.name ?? '').replace(new RegExp(`${options.suffix.replace('.', '\\.')}$`), '')
+    await ensure({
+      docId: row.doc_id,
+      instance: row.instance,
+      sub: row.sub,
+      kind: row.kind,
+      sharingId: row.sharing_id,
+      title,
+      role: row.role,
+      fileId: row.file_id
+    })
+  }
+
+  const adopt = async (row: { docId: string; instance: string; sub: string | null; kind: string; fileId: string; dirId: string | null; name: string; role: string | null }) => {
+    await sql`
+      insert into pointers (doc_id, kind, sub, sharing_id, instance, file_id, dir_id, name, role, pending, updated_at)
+      values (${row.docId}, ${row.kind}, ${row.sub}, null, ${row.instance}, ${row.fileId}, ${row.dirId}, ${row.name}, ${row.role}, null, now())
+      on conflict (doc_id, sub) where kind = 'personal' do update set
+        file_id = excluded.file_id, dir_id = excluded.dir_id, name = excluded.name, pending = null, updated_at = now()`
+  }
+
+  return { recompute, retitle, removeAll, place, ready, trashAll, restoreAll, recomputeAccessors, findByFile, reset, adopt, restorePointer }
 }

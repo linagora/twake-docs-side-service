@@ -34,7 +34,7 @@ const main = async () => {
   const entryPoints = createEntryPoints({ sql, docs, commands, options, logger })
   const mapLanguage = buildLanguageMapper(JSON.parse(config.LANGUAGE_MAP_OVERRIDES) as Record<string, string>)
   const routes = {
-    ...pointerRoutes({ sql, docs, entryPoints, logger }),
+    ...pointerRoutes({ sql, docs, entryPoints, options, logger }),
     [PLATFORM.userCreated]: handleUserCreated({ sql, docs, entryPoints }),
     [PLATFORM.settingsUpdated]: handleSettingsUpdated({ docs, mapLanguage })
   }

@@ -1,4 +1,4 @@
-import type { Docs, DocSummary, ManagedAccess, ManagedAccessesReport, Role } from './port.ts'
+import type { AccessSummary, Docs, DocSummary, ManagedAccess, ManagedAccessesReport, Role } from './port.ts'
 import { DocsError } from './port.ts'
 
 interface ApiDocument {
@@ -73,6 +73,19 @@ export const createDocsClient = (options: {
         next = page.next ? new URL(page.next).pathname + new URL(page.next).search : null
       }
       return results
+    },
+    async listAccesses(sub, id) {
+      const rows = await call<
+        { user: { sub?: string; email?: string } | null; role: Role; document: { id: string } }[]
+      >('GET', api(`/documents/${id}/accesses/`), undefined, sub)
+      return rows.map(
+        (r): AccessSummary => ({
+          sub: r.user?.sub ?? null,
+          email: r.user?.email ?? null,
+          role: r.role,
+          documentId: r.document.id
+        })
+      )
     },
     async getDocument(sub, id) {
       return toSummary(await call<ApiDocument>('GET', api(`/documents/${id}/`), undefined, sub))

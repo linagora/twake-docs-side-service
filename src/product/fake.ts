@@ -1,4 +1,4 @@
-import type { Docs, DocSummary, ManagedAccess, Role } from './port.ts'
+import type { AccessSummary, Docs, DocSummary, ManagedAccess, Role } from './port.ts'
 import { DocsError } from './port.ts'
 
 interface FakeDoc {
@@ -78,6 +78,19 @@ export class FakeDocs implements Docs {
       const parent = doc.parentId ? this.docs.get(doc.parentId) : undefined
       if (parent && this.roleOf(parent, sub)) continue
       result.push(this.summary(doc, sub))
+    }
+    return result
+  }
+
+  async listAccesses(sub: string, id: string) {
+    this.requireUser(sub)
+    const doc = this.docs.get(id)
+    if (!doc) throw new DocsError(404, 'not found')
+    const result: AccessSummary[] = []
+    for (let d: FakeDoc | undefined = doc; d; d = d.parentId ? this.docs.get(d.parentId) : undefined) {
+      for (const [who, role] of d.accesses) {
+        result.push({ sub: who, email: this.users.get(who)?.email ?? null, role, documentId: d.id })
+      }
     }
     return result
   }

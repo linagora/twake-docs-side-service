@@ -33,9 +33,19 @@ export class DocsError extends Error {
   }
 }
 
+export interface AccessSummary {
+  sub: string | null
+  email: string | null
+  role: Role
+  /** The document the access is posed on: the one asked, or an ancestor */
+  documentId: string
+}
+
 export interface Docs {
   /** `GET /documents/` on behalf of a person: their entry points, every page */
   listEntryPoints(sub: string): Promise<DocSummary[]>
+  /** The accesses of a document, inherited ones included, as its owner sees them */
+  listAccesses(sub: string, id: string): Promise<AccessSummary[]>
   getDocument(sub: string, id: string): Promise<DocSummary>
   updateTitle(sub: string, id: string, title: string): Promise<void>
   trash(sub: string, id: string): Promise<void>

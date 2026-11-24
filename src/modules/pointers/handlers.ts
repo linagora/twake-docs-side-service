@@ -3,9 +3,11 @@ import type { Logger } from 'pino'
 import type { Sql } from '../../db.ts'
 import { MalformedEventError, type Incoming } from '../../events/envelope.ts'
 import { DOCS, DRIVE } from '../../events/topology.ts'
-import type { Docs } from '../../product/port.ts'
 import type { Handler } from '../../events/router.ts'
-import type { EntryPoints } from './entrypoints.ts'
+import type { Docs } from '../../product/port.ts'
+import { DocsError } from '../../product/port.ts'
+import { findUserByInstance } from '../users/handlers.ts'
+import { pointerName, type EntryPoints, type PointerOptions } from './entrypoints.ts'
 
 const document = z.object({
   id: z.string().min(1),
@@ -35,28 +37,37 @@ const ready = z.object({
   gone: z.boolean().optional()
 })
 
+const file = z.object({
+  id: z.string().min(1),
+  instance: z.string().min(1),
+  dir_id: z.string().optional(),
+  name: z.string(),
+  mime: z.string().optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
+  updated_by_apps: z.array(z.string()).optional(),
+  from: z.object({ id: z.string(), instance: z.string() }).optional()
+})
+type FileEvent = z.infer<typeof file>
+
 const parse = <T>(schema: z.ZodType<T>, event: Incoming): T => {
   const parsed = schema.safeParse(event.payload)
   if (!parsed.success) throw new MalformedEventError(`${event.type}: ${parsed.error.message}`)
   return parsed.data
 }
 
-/** Who has an entry point to recompute when a document changes: everyone with
- * an access on it or on an ancestor is covered by their own access events; a
- * trash or a move needs the people who hold a pointer to it or to a child. */
-const subsWithPointers = async (sql: Sql, docId: string): Promise<string[]> => {
-  const rows = await sql<{ sub: string }[]>`
-    select distinct sub from pointers where kind = 'personal' and sub is not null and doc_id = ${docId}`
-  return rows.map((r) => r.sub)
+const externalIdOf = (f: FileEvent): string | null => {
+  const id = f.metadata?.['externalId']
+  return typeof id === 'string' && id ? id : null
 }
 
 export const pointerRoutes = (deps: {
   sql: Sql
   docs: Docs
   entryPoints: EntryPoints
+  options: PointerOptions
   logger: Logger
 }): Record<string, Handler> => {
-  const { sql, entryPoints } = deps
+  const { sql, docs, entryPoints, options, logger } = deps
 
   const remember = async (doc: z.infer<typeof document>) => {
     await sql`
@@ -66,10 +77,16 @@ export const pointerRoutes = (deps: {
         creator = coalesce(excluded.creator, documents.creator), deleted = excluded.deleted, updated_at = now()`
   }
 
-  const recomputeHolders = async (docId: string, extra: string[] = []) => {
-    const subs = new Set([...(await subsWithPointers(sql, docId)), ...extra])
-    for (const sub of subs) await entryPoints.recompute(sub)
+  const isDeleted = async (docId: string) => {
+    const rows = await sql<{ deleted: boolean }[]>`select deleted from documents where id = ${docId}`
+    return rows[0]?.deleted ?? false
   }
+
+  /** The last app that wrote the file is the side service: its own echo. */
+  const ownWrite = (f: FileEvent) => f.updated_by_apps?.at(-1) === options.app
+
+  /** The person who acts on a file of their Drive: the owner of the instance. */
+  const actorOf = async (f: FileEvent) => (await findUserByInstance(sql, f.instance))?.sub ?? null
 
   return {
     [DOCS.documentCreated]: async (event) => {
@@ -92,26 +109,21 @@ export const pointerRoutes = (deps: {
     [DOCS.documentMoved]: async (event) => {
       const doc = parse(document, event)
       await remember(doc)
-      // The entry points of whoever held a pointer to it may have changed
-      await recomputeHolders(doc.id, doc.creator ? [doc.creator] : [])
+      // The entry points of everyone with an access may have changed
+      await entryPoints.recomputeAccessors(doc.id)
     },
     [DOCS.documentTrashed]: async (event) => {
       const doc = parse(document, event)
       await remember({ ...doc, deleted: true })
-      // The owner's pointer goes to the trash of Drive by the stack's trash
-      // (when the trash came from Drive it already is); everyone else's goes.
-      const ownerInstances = await sql<{ instance: string }[]>`
-        select p.instance from pointers p where p.doc_id = ${doc.id} and p.kind = 'personal'
-          and p.role = 'owner'`
-      await entryPoints.removeAll(doc.id, { exceptInstances: ownerInstances.map((r) => r.instance) })
+      await entryPoints.trashAll(doc.id)
       // Subpages shared alone: their holders lose their entry point
       const children = await sql<{ id: string }[]>`select id from documents where parent_id = ${doc.id}`
-      for (const child of children) await recomputeHolders(child.id)
+      for (const child of children) await entryPoints.recomputeAccessors(child.id)
     },
     [DOCS.documentRestored]: async (event) => {
       const doc = parse(document, event)
       await remember({ ...doc, deleted: false })
-      await recomputeHolders(doc.id, doc.creator ? [doc.creator] : [])
+      await entryPoints.restoreAll(doc.id)
     },
     [DOCS.documentDeleted]: async (event) => {
       const { id } = parse(z.object({ id: z.string().min(1) }), event)
@@ -132,8 +144,113 @@ export const pointerRoutes = (deps: {
     },
     [DOCS.invitationCreated]: async () => {},
     [DOCS.invitationDeleted]: async () => {},
+    [DOCS.grantCreated]: async () => {},
+    [DOCS.grantUpdated]: async () => {},
+    [DOCS.grantDeleted]: async () => {},
     [DRIVE.pointerReady]: async (event) => {
       await entryPoints.ready(parse(ready, event))
+    },
+
+    // What people do to the pointers in Drive
+    [DRIVE.fileCreated]: async (event) => {
+      const f = parse(file, event)
+      const externalId = externalIdOf(f)
+      if (!externalId || ownWrite(f)) return
+      // Someone wrote a pointer by hand (an upload with the metadata): the
+      // document, if it exists, is theirs to point to only if they can read it
+      const actor = await actorOf(f)
+      if (!actor) return
+      try {
+        const doc = await docs.getDocument(actor, externalId)
+        await entryPoints.adopt({ docId: externalId, instance: f.instance, sub: actor, kind: 'personal', fileId: f.id, dirId: f.dir_id ?? null, name: f.name, role: doc.userRole })
+        await entryPoints.recompute(actor)
+      } catch (err) {
+        if (err instanceof DocsError) logger.warn({ fileId: f.id, externalId, status: err.status }, 'a pointer to a document the person cannot read')
+        else throw err
+      }
+    },
+    [DRIVE.fileCopied]: async (event) => {
+      const f = parse(file, event)
+      const externalId = externalIdOf(f)
+      if (!externalId) return
+      // A copy in Drive is a new document, owned by the one who copies (M5, M6)
+      const actor = await actorOf(f)
+      if (!actor) return
+      const copy = await docs.duplicate(actor, externalId)
+      const title = f.name.replace(new RegExp(`${options.suffix.replace('.', '\\.')}$`), '')
+      await docs.updateTitle(actor, copy.id, title)
+      await entryPoints.adopt({ docId: copy.id, instance: f.instance, sub: actor, kind: 'personal', fileId: f.id, dirId: f.dir_id ?? null, name: pointerName(title, options.suffix), role: 'owner' })
+      // Rewrite the metadata of the copy under its own document
+      const row = await entryPoints.findByFile(f.instance, f.id)
+      if (row) await entryPoints.reset(row)
+    },
+    [DRIVE.fileUpdated]: async (event) => {
+      const f = parse(file, event)
+      if (ownWrite(f)) return
+      const row = await entryPoints.findByFile(f.instance, f.id)
+      if (!row) return
+      const externalId = externalIdOf(f)
+      if (externalId !== row.doc_id || (f.metadata?.['externalRole'] ?? null) !== (row.role ?? null)) {
+        // The metadata are the side service's: put them back
+        await entryPoints.reset(row)
+        return
+      }
+      if (f.name === row.name) return
+      // Renamed in Drive: the title of Docs follows when the person may edit (R2),
+      // else the pointer takes its title back (R3)
+      const actor = await actorOf(f)
+      const title = f.name.replace(new RegExp(`${options.suffix.replace('.', '\\.')}$`), '')
+      try {
+        if (!actor) throw new DocsError(403, 'no actor')
+        await docs.updateTitle(actor, row.doc_id, title)
+      } catch (err) {
+        if (!(err instanceof DocsError)) throw err
+        await entryPoints.reset(row)
+      }
+    },
+    [DRIVE.fileMoved]: async (event) => {
+      const f = parse(file, event)
+      if (f.from && f.from.instance !== f.instance) return
+      const row = await entryPoints.findByFile(f.instance, f.id)
+      if (!row) return
+      await sql`update pointers set dir_id = ${f.dir_id ?? null}, updated_at = now() where id = ${row.id}`
+    },
+    [DRIVE.fileTrashed]: async (event) => {
+      const f = parse(file, event)
+      const row = await entryPoints.findByFile(f.instance, f.id)
+      if (!row) return
+      if (await isDeleted(row.doc_id)) return // the trash came from Docs
+      if (row.role !== 'owner' || row.kind !== 'personal') {
+        // Only the owner trashes a document (T3, T7): the pointer comes back
+        await entryPoints.restorePointer(row)
+        return
+      }
+      const actor = await actorOf(f)
+      try {
+        if (!actor) throw new DocsError(403, 'no actor')
+        await docs.trash(actor, row.doc_id)
+      } catch (err) {
+        if (!(err instanceof DocsError)) throw err
+        await entryPoints.restorePointer(row)
+      }
+    },
+    [DRIVE.fileRestored]: async (event) => {
+      const f = parse(file, event)
+      const row = await entryPoints.findByFile(f.instance, f.id)
+      if (!row) return
+      if (!(await isDeleted(row.doc_id))) return // the restore came from Docs, or nothing to do
+      const actor = await actorOf(f)
+      if (!actor) return
+      try {
+        await docs.restore(actor, row.doc_id)
+      } catch (err) {
+        if (!(err instanceof DocsError)) throw err
+        logger.warn({ docId: row.doc_id, status: err.status }, 'Docs refused the restore')
+      }
+    },
+    [DRIVE.fileDestroyed]: async (event) => {
+      const f = parse(file, event)
+      await sql`delete from pointers where instance = ${f.instance} and file_id = ${f.id}`
     }
   }
 }
