@@ -76,8 +76,10 @@ const SCHEMA = [
   `create table if not exists shared_drives (
      sharing_id text primary key,
      owner_instance text not null,
-     root_ids text[] not null default '{}'
-   )`
+     root_ids text[] not null default '{}',
+     name text not null default ''
+   )`,
+  `alter table shared_drives add column if not exists name text not null default ''`
 ]
 
 export const connect = (url: string): Sql => postgres(url, { max: 5, onnotice: () => {} })

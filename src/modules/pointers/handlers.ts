@@ -6,6 +6,7 @@ import { DOCS, DRIVE } from '../../events/topology.ts'
 import type { Handler } from '../../events/router.ts'
 import type { Docs } from '../../product/port.ts'
 import { DocsError } from '../../product/port.ts'
+import type { GrantSync } from '../grants/sync.ts'
 import { findUserByInstance } from '../users/handlers.ts'
 import { pointerName, type EntryPoints, type PointerOptions } from './entrypoints.ts'
 
@@ -25,6 +26,14 @@ const access = z.object({
   email: z.string().nullable().optional(),
   role: z.string(),
   managed: z.boolean().optional()
+})
+
+const grant = z.object({
+  document_id: z.string().min(1),
+  grant_id: z.string().min(1),
+  source_kind: z.string(),
+  source_id: z.string(),
+  role: z.string()
 })
 
 const ready = z.object({
@@ -64,10 +73,11 @@ export const pointerRoutes = (deps: {
   sql: Sql
   docs: Docs
   entryPoints: EntryPoints
+  grants: GrantSync
   options: PointerOptions
   logger: Logger
 }): Record<string, Handler> => {
-  const { sql, docs, entryPoints, options, logger } = deps
+  const { sql, docs, entryPoints, grants, options, logger } = deps
 
   const remember = async (doc: z.infer<typeof document>) => {
     await sql`
@@ -96,6 +106,8 @@ export const pointerRoutes = (deps: {
       if (!creator) return
       if (doc.placement && (doc.parent_id ?? null) === null) {
         await entryPoints.place(doc.id, doc.title, 'owner', creator, doc.placement)
+        // In a shared drive, the members of the drive get the document
+        await grants.syncDocument(doc.id)
         return
       }
       // A root: an entry point of its creator. A subpage: nothing for anyone.
@@ -144,9 +156,24 @@ export const pointerRoutes = (deps: {
     },
     [DOCS.invitationCreated]: async () => {},
     [DOCS.invitationDeleted]: async () => {},
-    [DOCS.grantCreated]: async () => {},
-    [DOCS.grantUpdated]: async () => {},
-    [DOCS.grantDeleted]: async () => {},
+    [DOCS.grantCreated]: async (event) => {
+      const g = parse(grant, event)
+      await sql`
+        insert into grants (grant_id, doc_id, source_kind, source_id, role)
+        values (${g.grant_id}, ${g.document_id}, ${g.source_kind}, ${g.source_id}, ${g.role})
+        on conflict (grant_id) do update set role = excluded.role`
+      await grants.syncDocument(g.document_id)
+    },
+    [DOCS.grantUpdated]: async (event) => {
+      const g = parse(grant, event)
+      await sql`update grants set role = ${g.role} where grant_id = ${g.grant_id}`
+      await grants.syncDocument(g.document_id)
+    },
+    [DOCS.grantDeleted]: async (event) => {
+      const g = parse(grant, event)
+      await sql`delete from grants where grant_id = ${g.grant_id}`
+      await grants.syncDocument(g.document_id)
+    },
     [DRIVE.pointerReady]: async (event) => {
       await entryPoints.ready(parse(ready, event))
     },

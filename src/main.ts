@@ -5,6 +5,9 @@ import { createRouter } from './events/router.ts'
 import { PLATFORM } from './events/topology.ts'
 import { createConsumer } from './infra/consumer.ts'
 import { createHealthServer } from './infra/http.ts'
+import { driveRoutes } from './modules/drives/handlers.ts'
+import { createGrantSync } from './modules/grants/sync.ts'
+import { groupRoutes } from './modules/groups/handlers.ts'
 import { createEntryPoints } from './modules/pointers/entrypoints.ts'
 import { pointerRoutes } from './modules/pointers/handlers.ts'
 import { buildLanguageMapper, handleSettingsUpdated } from './modules/settings/handlers.ts'
@@ -32,9 +35,12 @@ const main = async () => {
     app: config.APP_SLUG
   }
   const entryPoints = createEntryPoints({ sql, docs, commands, options, logger })
+  const grants = createGrantSync({ sql, docs, logger })
   const mapLanguage = buildLanguageMapper(JSON.parse(config.LANGUAGE_MAP_OVERRIDES) as Record<string, string>)
   const routes = {
-    ...pointerRoutes({ sql, docs, entryPoints, options, logger }),
+    ...pointerRoutes({ sql, docs, entryPoints, grants, options, logger }),
+    ...groupRoutes({ sql, grants }),
+    ...driveRoutes({ sql, grants }),
     [PLATFORM.userCreated]: handleUserCreated({ sql, docs, entryPoints }),
     [PLATFORM.settingsUpdated]: handleSettingsUpdated({ docs, mapLanguage })
   }

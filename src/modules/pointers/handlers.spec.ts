@@ -5,6 +5,7 @@ import { DOCS, DRIVE } from '../../events/topology.ts'
 import { FakeDocs } from '../../product/fake.ts'
 import { ENSURE, FakeCommands, REMOVE, RESTORE, TRASH, type EnsureCommand, type FileCommand } from '../../stack/commands.ts'
 import { closeTestDb, silentLogger, testDb } from '../../testing/db.ts'
+import { createGrantSync } from '../grants/sync.ts'
 import { createEntryPoints } from './entrypoints.ts'
 import { pointerRoutes } from './handlers.ts'
 
@@ -38,7 +39,8 @@ describe('document and file events', () => {
     docs = new FakeDocs()
     commands = new FakeCommands()
     entryPoints = createEntryPoints({ sql, docs, commands, options, logger: silentLogger })
-    routes = pointerRoutes({ sql, docs, entryPoints, options, logger: silentLogger })
+    const grants = createGrantSync({ sql, docs, logger: silentLogger })
+    routes = pointerRoutes({ sql, docs, entryPoints, grants, options, logger: silentLogger })
     await sql`insert into users (sub, email, instance) values ('alice', 'alice@example.com', 'alice.example'),
       ('bob', 'bob@example.com', 'bob.example')`
     docs.addUser('alice', 'alice@example.com')
