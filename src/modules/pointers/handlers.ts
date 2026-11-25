@@ -8,7 +8,7 @@ import type { Docs } from '../../product/port.ts'
 import { DocsError } from '../../product/port.ts'
 import type { GrantSync } from '../grants/sync.ts'
 import { findUserByInstance } from '../users/handlers.ts'
-import { pointerName, type EntryPoints, type PointerOptions } from './entrypoints.ts'
+import { pointerName, type EntryPoints, type PointerOptions, type PointerRow } from './entrypoints.ts'
 
 const document = z.object({
   id: z.string().min(1),
@@ -54,6 +54,7 @@ const file = z.object({
   mime: z.string().optional(),
   metadata: z.record(z.string(), z.unknown()).optional(),
   updated_by_apps: z.array(z.string()).optional(),
+  drive_id: z.string().optional(),
   from: z.object({ id: z.string(), instance: z.string() }).optional()
 })
 type FileEvent = z.infer<typeof file>
@@ -97,6 +98,23 @@ export const pointerRoutes = (deps: {
 
   /** The person who acts on a file of their Drive: the owner of the instance. */
   const actorOf = async (f: FileEvent) => (await findUserByInstance(sql, f.instance))?.sub ?? null
+
+  /** Whether the person moving a pointer in or out of a drive owns or administers the document. */
+  const mayMoveAcrossDrives = async (row: PointerRow, f: FileEvent) => {
+    let role = row.kind === 'personal' ? row.role : null
+    if (!role) {
+      const actor = await actorOf(f)
+      // Between two drives of an organization: Drive checked the rights on both
+      if (!actor) return true
+      try {
+        role = (await docs.getDocument(actor, row.doc_id)).userRole
+      } catch (err) {
+        if (!(err instanceof DocsError)) throw err
+        return false
+      }
+    }
+    return role === 'owner' || role === 'administrator'
+  }
 
   return {
     [DOCS.documentCreated]: async (event) => {
@@ -242,10 +260,23 @@ export const pointerRoutes = (deps: {
     },
     [DRIVE.fileMoved]: async (event) => {
       const f = parse(file, event)
-      if (f.from && f.from.instance !== f.instance) return
-      const row = await entryPoints.findByFile(f.instance, f.id)
+      const from = f.from ?? f
+      const row = await entryPoints.findByFile(from.instance, from.id)
       if (!row) return
-      await sql`update pointers set dir_id = ${f.dir_id ?? null}, updated_at = now() where id = ${row.id}`
+      const sharingId = f.drive_id ?? null
+      const changesDrive = sharingId !== row.sharing_id
+      if (changesDrive && !(await mayMoveAcrossDrives(row, f))) {
+        // Only an owner or an administrator takes a document in or out of a shared drive (S11)
+        logger.info({ docId: row.doc_id, instance: f.instance }, 'move refused: the pointer goes back')
+        await entryPoints.putBack(row, { instance: f.instance, fileId: f.id })
+        return
+      }
+      await entryPoints.moved(row, { instance: f.instance, fileId: f.id, dirId: f.dir_id ?? null, sharingId })
+      if (!changesDrive) return
+      // The members of the drives follow the pointer (S1, S3, S12), and a
+      // member needs no personal pointer any more (S2)
+      await grants.syncDocument(row.doc_id)
+      await entryPoints.recomputeAccessors(row.doc_id)
     },
     [DRIVE.fileTrashed]: async (event) => {
       const f = parse(file, event)

@@ -65,7 +65,19 @@ export const createGrantSync = (deps: { sql: Sql; docs: Docs; logger: Logger }):
     // A pointer in a shared drive gives the document a grant of the drive
     const drivePointers = await sql<{ sharing_id: string }[]>`
       select distinct sharing_id from pointers where doc_id = ${docId} and kind = 'shared_drive' and sharing_id is not null`
-    const grants = await sql<GrantRow[]>`select * from grants where doc_id = ${docId}`
+    const all = await sql<GrantRow[]>`select * from grants where doc_id = ${docId}`
+    const grants: GrantRow[] = []
+    for (const g of all) {
+      if (g.source_kind !== 'shared_drive' || drivePointers.some((p) => p.sharing_id === g.source_id)) {
+        grants.push(g)
+        continue
+      }
+      // The pointer left the drive: its members lose the access they held from it (S3, S12)
+      await docs.deleteGrant(docId, g.grant_id).catch((err: unknown) => {
+        if (!(err instanceof DocsError)) throw err
+      })
+      await sql`delete from grants where grant_id = ${g.grant_id}`
+    }
     for (const { sharing_id } of drivePointers) {
       if (grants.some((g) => g.source_kind === 'shared_drive' && g.source_id === sharing_id)) continue
       const drive = (await sql<{ name: string }[]>`select name from shared_drives where sharing_id = ${sharing_id}`)[0]

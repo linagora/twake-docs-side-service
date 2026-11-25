@@ -147,4 +147,82 @@ describe('document and file events', () => {
     await handle(DOCS.documentMoved, { id: 'A', title: 'A', parent_id: 'B', creator: 'alice' })
     expect((commands.ofType(REMOVE) as FileCommand[]).map((c) => c.instance)).toEqual(['alice.example'])
   })
+
+  describe('a pointer moved in or out of a shared drive', () => {
+    const meta = { externalId: 'A', externalRole: 'owner' }
+    // The pointer of the document, bob's own left aside
+    const rowOfA = async () => (await sql`select * from pointers where doc_id = 'A' and sub is distinct from 'bob' order by id`) as unknown as Record<string, unknown>[]
+    const settleRemoves = async () => {
+      for (const cmd of commands.ofType(REMOVE) as FileCommand[]) {
+        await entryPoints.ready({ requestId: cmd.requestId, command: REMOVE, instance: cmd.instance })
+      }
+    }
+
+    beforeEach(async () => {
+      // acme owns two drives; alice and bob write in the first, erin in the second
+      await sql`insert into shared_drives (sharing_id, owner_instance, root_ids, name) values
+        ('drive1', 'acme.example', '{root1}', 'Équipe'), ('drive2', 'acme.example', '{root2}', 'Projet')`
+      await sql`insert into shared_drive_members (sharing_id, instance, read_only, status) values
+        ('drive1', 'alice.example', false, 'ready'), ('drive1', 'bob.example', false, 'ready'), ('drive2', 'erin.example', false, 'ready')`
+      await sql`insert into users (sub, email, instance) values ('erin', 'erin@example.com', 'erin.example')`
+      docs.addUser('erin', 'erin@example.com')
+    })
+
+    const intoDrive1 = () =>
+      handle(DRIVE.fileMoved, { id: 'file-acme-A', instance: 'acme.example', dir_id: 'root1', drive_id: 'drive1', name: 'A.docs-note', metadata: meta, from: { id: 'file-alice.example-A', instance: 'alice.example' } })
+
+    it('the owner moves it into a drive: the row follows, the metadata are posed again, the members get the document, a member needs no personal pointer (S1, S2)', async () => {
+      await intoDrive1()
+      expect(await rowOfA()).toMatchObject([{ kind: 'shared_drive', instance: 'acme.example', file_id: 'file-acme-A', dir_id: 'root1', sharing_id: 'drive1', sub: null, role: 'owner' }])
+      expect(commands.ofType(ENSURE).at(-1)).toMatchObject({ instance: 'acme.example', fileId: 'file-acme-A', externalId: 'A', role: 'owner' })
+      expect(docs.calls).toContain('grant:A:drive1:editor')
+      // bob, a member of the drive, loses his personal pointer
+      expect((commands.ofType(REMOVE) as FileCommand[]).map((c) => c.fileId)).toEqual(['file-bob.example-A'])
+      await handle(DOCS.grantCreated, { document_id: 'A', grant_id: 'grant-A-drive1', source_kind: 'shared_drive', source_id: 'drive1', name: 'Équipe', role: 'editor' })
+      expect(docs.managed.get('A')).toEqual([{ email: 'bob@example.com', role: 'editor' }])
+    })
+
+    it('the owner takes it out to their Drive: the members lose the access of the drive, a direct access keeps its pointer (S3)', async () => {
+      await intoDrive1()
+      await settleRemoves()
+      await handle(DOCS.grantCreated, { document_id: 'A', grant_id: 'grant-A-drive1', source_kind: 'shared_drive', source_id: 'drive1', name: 'Équipe', role: 'editor' })
+      const before = commands.sent.length
+      await handle(DRIVE.fileMoved, { id: 'file-alice-A2', instance: 'alice.example', dir_id: 'd1', name: 'A.docs-note', metadata: meta, from: { id: 'file-acme-A', instance: 'acme.example' } })
+      expect(await rowOfA()).toMatchObject([{ kind: 'personal', instance: 'alice.example', file_id: 'file-alice-A2', dir_id: 'd1', sharing_id: null, sub: 'alice' }])
+      expect(docs.calls).toContain('ungrant:grant-A-drive1')
+      expect(docs.managed.get('A')).toEqual([])
+      // bob reads A directly: his pointer comes back
+      const ensures = commands.sent.slice(before).filter((s) => s.type === ENSURE).map((s) => s.cmd as EnsureCommand)
+      expect(ensures.map((c) => c.instance).sort()).toEqual(['alice.example', 'bob.example'])
+    })
+
+    it('a reader moves their pointer into a drive: refused, the pointer comes back where it was (S11)', async () => {
+      const before = commands.sent.length
+      await handle(DRIVE.fileMoved, { id: 'file-acme-A3', instance: 'acme.example', dir_id: 'root1', drive_id: 'drive1', name: 'A.docs-note', metadata: { externalId: 'A', externalRole: 'reader' }, from: { id: 'file-bob.example-A', instance: 'bob.example' } })
+      const sent = commands.sent.slice(before)
+      expect(sent.map((s) => s.type)).toEqual([REMOVE, ENSURE])
+      expect(sent[0]!.cmd).toMatchObject({ instance: 'acme.example', fileId: 'file-acme-A3' })
+      expect(sent[1]!.cmd).toMatchObject({ instance: 'bob.example', externalId: 'A', dirId: 'docs-dir', role: 'reader' })
+      expect(await sql`select kind, sub from pointers where doc_id = 'A' and sub = 'bob'`).toEqual([{ kind: 'personal', sub: 'bob' }])
+      expect(docs.calls.filter((c) => c.startsWith('grant'))).toEqual([])
+    })
+
+    it('moved to another drive of the same instance: the old members lose the document, the new ones get it (S12)', async () => {
+      await intoDrive1()
+      await handle(DOCS.grantCreated, { document_id: 'A', grant_id: 'grant-A-drive1', source_kind: 'shared_drive', source_id: 'drive1', name: 'Équipe', role: 'editor' })
+      // A move inside the drive changes nothing but the folder
+      docs.calls = []
+      await handle(DRIVE.fileMoved, { id: 'file-acme-A', instance: 'acme.example', dir_id: 'sub1', drive_id: 'drive1', name: 'A.docs-note', metadata: meta, from: { id: 'file-acme-A', instance: 'acme.example' } })
+      expect(await rowOfA()).toMatchObject([{ sharing_id: 'drive1', dir_id: 'sub1' }])
+      expect(docs.calls).toEqual([])
+      await handle(DRIVE.fileMoved, { id: 'file-acme-A', instance: 'acme.example', dir_id: 'root2', drive_id: 'drive2', name: 'A.docs-note', metadata: meta, from: { id: 'file-acme-A', instance: 'acme.example' } })
+      expect(await sql`select sharing_id, dir_id, instance, file_id from pointers where doc_id = 'A' and kind = 'shared_drive'`).toEqual([{ sharing_id: 'drive2', dir_id: 'root2', instance: 'acme.example', file_id: 'file-acme-A' }])
+      // alice, owner but not a member of Projet, keeps an entry point of her own
+      expect(commands.ofType(ENSURE).at(-1)).toMatchObject({ instance: 'alice.example', externalId: 'A', folder: 'Docs' })
+      expect(docs.calls).toContain('ungrant:grant-A-drive1')
+      expect(docs.calls).toContain('grant:A:drive2:editor')
+      await handle(DOCS.grantCreated, { document_id: 'A', grant_id: 'grant-A-drive2', source_kind: 'shared_drive', source_id: 'drive2', name: 'Projet', role: 'editor' })
+      expect(docs.managed.get('A')).toEqual([{ email: 'erin@example.com', role: 'editor' }])
+    })
+  })
 })

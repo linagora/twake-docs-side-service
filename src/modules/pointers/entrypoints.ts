@@ -4,7 +4,7 @@ import type { Sql } from '../../db.ts'
 import type { Docs, DocSummary } from '../../product/port.ts'
 import { DocsError } from '../../product/port.ts'
 import type { Commands } from '../../stack/commands.ts'
-import { findUserByEmail, findUserBySub } from '../users/handlers.ts'
+import { findUserByEmail, findUserByInstance, findUserBySub } from '../users/handlers.ts'
 
 export interface PointerRow {
   id: number
@@ -61,6 +61,10 @@ export interface EntryPoints {
   findByFile(instance: string, fileId: string): Promise<PointerRow | null>
   /** Bring a pointer back to the name and metadata the side service knows. */
   reset(row: PointerRow): Promise<void>
+  /** The file of a pointer moved, maybe to another instance or drive: the row follows it. */
+  moved(row: PointerRow, to: { instance: string; fileId: string; dirId: string | null; sharingId: string | null }): Promise<void>
+  /** A move the document refuses: the pointer goes back where it was. */
+  putBack(row: PointerRow, arrived: { instance: string; fileId: string }): Promise<void>
   /** Put one pointer back out of the trash of Drive. */
   restorePointer(row: PointerRow): Promise<void>
   /** Whether a trash or restore file event is the echo of the last command on the file. */
@@ -87,6 +91,8 @@ export const createEntryPoints = (deps: {
     sql<PointerRow[]>`select * from pointers where kind = 'personal' and sub = ${sub}`
 
   const ensure = async (row: {
+    /** The row to bring up to date; without it, a new one (or the person's own, for a personal pointer) */
+    id?: number
     docId: string
     instance: string
     sub: string | null
@@ -99,12 +105,19 @@ export const createEntryPoints = (deps: {
   }) => {
     const requestId = randomUUID()
     const name = pointerName(row.title, options.suffix)
-    await sql`
-      insert into pointers (doc_id, kind, sub, sharing_id, instance, file_id, dir_id, name, role, pending, updated_at)
-      values (${row.docId}, ${row.kind}, ${row.sub}, ${row.sharingId ?? null}, ${row.instance}, ${row.fileId ?? null},
-              ${row.dirId ?? null}, ${name}, ${row.role}, ${requestId}, now())
-      on conflict (doc_id, sub) where kind = 'personal' do update set
-        name = excluded.name, role = excluded.role, pending = excluded.pending, updated_at = now()`
+    if (row.id) {
+      await sql`
+        update pointers set instance = ${row.instance}, kind = ${row.kind}, sub = ${row.sub}, sharing_id = ${row.sharingId ?? null},
+          file_id = ${row.fileId ?? null}, dir_id = coalesce(${row.dirId ?? null}, dir_id), name = ${name}, role = ${row.role},
+          pending = ${requestId}, updated_at = now() where id = ${row.id}`
+    } else {
+      await sql`
+        insert into pointers (doc_id, kind, sub, sharing_id, instance, file_id, dir_id, name, role, pending, updated_at)
+        values (${row.docId}, ${row.kind}, ${row.sub}, ${row.sharingId ?? null}, ${row.instance}, ${row.fileId ?? null},
+                ${row.dirId ?? null}, ${name}, ${row.role}, ${requestId}, now())
+        on conflict (doc_id, sub) where kind = 'personal' do update set
+          name = excluded.name, role = excluded.role, pending = excluded.pending, updated_at = now()`
+    }
     await commands.ensure({
       instance: row.instance,
       requestId,
@@ -252,11 +265,14 @@ export const createEntryPoints = (deps: {
     let kind = 'personal'
     let sharingId: string | null = null
     if (placement.instance !== user.instance) {
+      // shortcut: a placement in a subfolder of a drive, on an instance owning
+      // several, takes the first drive; upgrade when the placement names the drive
       const drives = await sql<{ sharing_id: string }[]>`
         select d.sharing_id from shared_drives d
         join shared_drive_members m on m.sharing_id = d.sharing_id
         where d.owner_instance = ${placement.instance} and m.instance = ${user.instance}
-          and m.status = 'ready' and m.read_only = false`
+          and m.status = 'ready' and m.read_only = false
+        order by (${placement.dir_id} = any(d.root_ids)) desc`
       if (drives.length === 0) {
         logger.warn({ sub, placement }, 'placement refused: not a drive the creator writes to; pointer in the Docs folder')
         await recompute(sub)
@@ -334,17 +350,56 @@ export const createEntryPoints = (deps: {
     return rows[0] ?? null
   }
 
+  const titleOf = (row: PointerRow) => (row.name ?? '').replace(new RegExp(`${options.suffix.replace('.', '\\.')}$`), '')
+
   const reset = async (row: PointerRow) => {
-    const title = (row.name ?? '').replace(new RegExp(`${options.suffix.replace('.', '\\.')}$`), '')
     await ensure({
+      id: row.id,
       docId: row.doc_id,
       instance: row.instance,
       sub: row.sub,
       kind: row.kind,
       sharingId: row.sharing_id,
-      title,
+      title: titleOf(row),
       role: row.role,
       fileId: row.file_id
+    })
+  }
+
+  const moved = async (row: PointerRow, to: { instance: string; fileId: string; dirId: string | null; sharingId: string | null }) => {
+    const kind = to.sharingId ? 'shared_drive' : 'personal'
+    const sub = kind === 'personal' ? ((await findUserByInstance(sql, to.instance))?.sub ?? null) : null
+    if (sub) {
+      // The person had another pointer to the document: one is enough
+      for (const other of await sql<PointerRow[]>`
+        select * from pointers where doc_id = ${row.doc_id} and kind = 'personal' and sub = ${sub} and id <> ${row.id}`) {
+        if (other.file_id) await commands.remove({ instance: other.instance, requestId: randomUUID(), fileId: other.file_id })
+        await sql`delete from pointers where id = ${other.id}`
+      }
+    }
+    await sql`
+      update pointers set instance = ${to.instance}, file_id = ${to.fileId}, dir_id = ${to.dirId}, kind = ${kind}, sub = ${sub},
+        sharing_id = ${to.sharingId}, updated_at = now() where id = ${row.id}`
+    // The stack copies no metadata to another instance: the pointer takes them
+    // back, and the reply brings its folder
+    if (to.instance !== row.instance) await reset({ ...row, instance: to.instance, file_id: to.fileId, kind, sub, sharing_id: to.sharingId })
+  }
+
+  const putBack = async (row: PointerRow, arrived: { instance: string; fileId: string }) => {
+    const home = arrived.instance === row.instance
+    // Elsewhere, the file is a new one: it goes, and the stack writes the pointer again at home
+    if (!home) await commands.remove({ instance: arrived.instance, requestId: randomUUID(), fileId: arrived.fileId })
+    await ensure({
+      id: row.id,
+      docId: row.doc_id,
+      instance: row.instance,
+      sub: row.sub,
+      kind: row.kind,
+      sharingId: row.sharing_id,
+      title: titleOf(row),
+      role: row.role,
+      fileId: home ? arrived.fileId : null,
+      dirId: row.dir_id ?? undefined
     })
   }
 
@@ -356,5 +411,5 @@ export const createEntryPoints = (deps: {
         file_id = excluded.file_id, dir_id = excluded.dir_id, name = excluded.name, pending = null, updated_at = now()`
   }
 
-  return { recompute, retitle, removeAll, place, ready, trashAll, restoreAll, recomputeAccessors, findByFile, reset, adopt, restorePointer, consumeEcho }
+  return { recompute, retitle, removeAll, place, ready, trashAll, restoreAll, recomputeAccessors, findByFile, reset, moved, putBack, adopt, restorePointer, consumeEcho }
 }
