@@ -1,51 +1,62 @@
 import pino from 'pino'
 import { loadConfig } from './config.ts'
-import { connect, migrate } from './db.ts'
+import { createDirectory } from './directory/directory.ts'
 import { createRouter } from './events/router.ts'
-import { PLATFORM } from './events/topology.ts'
 import { createConsumer } from './infra/consumer.ts'
 import { createHealthServer } from './infra/http.ts'
-import { driveRoutes } from './modules/drives/handlers.ts'
-import { createGrantSync } from './modules/grants/sync.ts'
-import { groupRoutes } from './modules/groups/handlers.ts'
-import { createEntryPoints } from './modules/pointers/entrypoints.ts'
-import { pointerRoutes } from './modules/pointers/handlers.ts'
+import { docsRoutes } from './modules/docs-events.ts'
+import { driveRoutes } from './modules/drive-events.ts'
+import { createGrants } from './modules/grants/grants.ts'
+import { platformRoutes } from './modules/platform-events.ts'
+import { createPointers } from './modules/pointers/reconcile.ts'
 import { createResync } from './modules/resync/resync.ts'
-import { buildLanguageMapper, handleSettingsUpdated } from './modules/settings/handlers.ts'
-import { handleUserCreated } from './modules/users/handlers.ts'
 import { createDocsClient } from './product/api.ts'
-import { createCommands } from './stack/commands.ts'
+import { createStack } from './stack/commands.ts'
 
 const main = async () => {
   const config = loadConfig()
   const logger = pino({ level: config.LOG_LEVEL })
-  const sql = connect(config.DATABASE_URL)
-  await migrate(sql)
   const docs = createDocsClient({ baseUrl: config.DOCS_URL, token: config.DOCS_TOKEN })
-
-  // The consumer is also the publisher of the commands; the routes need the
-  // commands, so the router is wired through a late binding.
-  let consumer: ReturnType<typeof createConsumer>
-  const commands = createCommands({
-    publish: (exchange, routingKey, message, options) => consumer.publish(exchange, routingKey, message, options)
+  const directory = createDirectory({
+    ldapRestUrl: config.LDAP_REST_URL,
+    ldapRestToken: config.LDAP_REST_TOKEN,
+    locatorUrl: config.LOCATOR_URL,
+    locatorToken: config.LOCATOR_TOKEN
   })
   const options = {
     suffix: config.POINTER_SUFFIX,
     mime: config.POINTER_MIME,
     folder: config.POINTER_FOLDER,
-    app: config.APP_SLUG
+    app: config.APP_SLUG,
+    batchSize: config.BATCH_SIZE
   }
-  const entryPoints = createEntryPoints({ sql, docs, commands, options, logger })
-  const grants = createGrantSync({ sql, docs, logger })
-  const mapLanguage = buildLanguageMapper(JSON.parse(config.LANGUAGE_MAP_OVERRIDES) as Record<string, string>)
+
+  // The consumer is also the publisher of the commands, and the routes need
+  // the commands: the stack reaches the consumer through a late binding.
+  let consumer: ReturnType<typeof createConsumer>
+  const stack = createStack({
+    publisher: { publish: (exchange, routingKey, message) => consumer.publish(exchange, routingKey, message) },
+    adminUrl: config.STACK_ADMIN_URL,
+    adminUser: config.STACK_ADMIN_USER,
+    adminPassword: config.STACK_ADMIN_PASSWORD,
+    app: options.app,
+    mime: options.mime,
+    folder: options.folder,
+    batchSize: options.batchSize
+  })
+  const pointers = createPointers({ docs, stack, directory, options, logger })
+  const grants = createGrants({ docs, stack, directory, pointers, logger })
   const routes = {
-    ...pointerRoutes({ sql, docs, entryPoints, grants, options, logger }),
-    ...groupRoutes({ sql, docs, grants }),
-    ...driveRoutes({ sql, grants }),
-    [PLATFORM.userCreated]: handleUserCreated({ sql, docs, entryPoints }),
-    [PLATFORM.settingsUpdated]: handleSettingsUpdated({ docs, mapLanguage })
+    ...docsRoutes({ docs, pointers, grants, options, logger }),
+    ...driveRoutes({ docs, stack, pointers, options, logger }),
+    ...platformRoutes({
+      docs,
+      pointers,
+      languageOverrides: JSON.parse(config.LANGUAGE_MAP_OVERRIDES) as Record<string, string>,
+      logger
+    })
   }
-  const router = createRouter(sql, routes, logger, (type, outcome) => {
+  const router = createRouter(routes, logger, (type, outcome) => {
     if (outcome !== 'handled') logger.info({ type, outcome }, 'event outcome')
   })
   consumer = createConsumer(config, router, logger)
@@ -54,19 +65,14 @@ const main = async () => {
   await consumer.start()
 
   // The net under lost events: once after the start, then every night
-  const resync = createResync({ sql, entryPoints, grants, logger })
+  const resync = createResync({ docs, pointers, grants, batchSize: options.batchSize, logger })
+  const run = () => void resync.run().catch((err: unknown) => logger.error({ err }, 'resync failed'))
   const timers: NodeJS.Timeout[] = []
   if (config.RESYNC_START_DELAY_SECONDS > 0) {
     timers.push(
       setTimeout(() => {
-        void resync.run().catch((err: unknown) => logger.error({ err }, 'resync failed'))
-        if (config.RESYNC_INTERVAL_SECONDS > 0) {
-          timers.push(
-            setInterval(() => {
-              void resync.run().catch((err: unknown) => logger.error({ err }, 'resync failed'))
-            }, config.RESYNC_INTERVAL_SECONDS * 1000)
-          )
-        }
+        run()
+        if (config.RESYNC_INTERVAL_SECONDS > 0) timers.push(setInterval(run, config.RESYNC_INTERVAL_SECONDS * 1000))
       }, config.RESYNC_START_DELAY_SECONDS * 1000)
     )
   }
@@ -76,7 +82,6 @@ const main = async () => {
     for (const timer of timers) clearTimeout(timer)
     await consumer.stop()
     await health.close()
-    await sql.end({ timeout: 5 })
     process.exit(0)
   }
   process.on('SIGTERM', () => void shutdown())

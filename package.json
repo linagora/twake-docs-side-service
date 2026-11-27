@@ -19,7 +19,6 @@
     "@linagora/rabbitmq-client": "^0.7.2",
     "fastify": "^5.6.0",
     "pino": "^10.0.0",
-    "postgres": "^3.4.9",
     "zod": "^4.1.0"
   },
   "devDependencies": {

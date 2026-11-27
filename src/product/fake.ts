@@ -1,107 +1,285 @@
-import type { AccessSummary, Docs, DocSummary, ManagedAccess, Role } from './port.ts'
+import type { Docs, DocumentInfo, EntryPoints, Grant, Member, MembersReport, Person, Role } from './port.ts'
 import { DocsError } from './port.ts'
+
+interface FakeAccess {
+  role: Role
+  managed: boolean
+}
 
 interface FakeDoc {
   id: string
   title: string
   parentId: string | null
   deleted: boolean
-  accesses: Map<string, Role>
+  accesses: Map<string, FakeAccess>
+}
+
+interface FakeMember extends Member {
+  at: string
+  removed: boolean
+}
+
+interface FakeGrant extends Grant {
+  members: Map<string, FakeMember>
+  membersAsOf: string | null
 }
 
 const RANK: Record<Role, number> = { reader: 1, commenter: 2, editor: 3, administrator: 4, owner: 5 }
 
-/** Docs in memory: the tree, the accesses, the users. Enough for the logic. */
+/**
+ * Docs in memory, as the twake app answers: the tree, the accesses, the
+ * grants and their members, the strongest role of a person among the grants.
+ */
 export class FakeDocs implements Docs {
   docs = new Map<string, FakeDoc>()
-  users = new Map<string, { email: string; language?: string; timezone?: string }>()
+  people = new Map<string, { email: string; workplace_fqdn: string | null; language?: string; settingsAt?: string }>()
+  grantsById = new Map<string, FakeGrant>()
   calls: string[] = []
-  managed = new Map<string, ManagedAccess[]>()
-  grants = new Map<string, { docId: string; sourceId: string; role: Role; memberCount?: number }>()
+  private next = 1
 
-  addUser(sub: string, email: string) {
-    this.users.set(sub, { email })
+  addUser(sub: string, email: string, workplaceFqdn: string | null = `${sub}.example.net`) {
+    this.people.set(sub, { email, workplace_fqdn: workplaceFqdn })
   }
 
   addDoc(id: string, title: string, options: { parent?: string; accesses?: Record<string, Role> } = {}) {
-    this.docs.set(id, {
-      id,
-      title,
-      parentId: options.parent ?? null,
-      deleted: false,
-      accesses: new Map(Object.entries(options.accesses ?? {}))
-    })
+    const accesses = new Map<string, FakeAccess>()
+    for (const [sub, role] of Object.entries(options.accesses ?? {})) accesses.set(sub, { role, managed: false })
+    this.docs.set(id, { id, title, parentId: options.parent ?? null, deleted: false, accesses })
   }
 
-  private roleOf(doc: FakeDoc, sub: string): Role | null {
+  addGrant(docId: string, grant: Partial<Grant> & { source_kind: string; source_id: string; role: Role }): string {
+    const id = `g${this.next++}`
+    this.grantsById.set(id, {
+      id,
+      document_id: docId,
+      organization_id: null,
+      external_id: null,
+      owner_instance: null,
+      ...grant,
+      members: new Map(),
+      membersAsOf: null
+    })
+    return id
+  }
+
+  roleOf(docId: string, sub: string): Role | null {
     let best: Role | null = null
-    for (let d: FakeDoc | undefined = doc; d; d = d.parentId ? this.docs.get(d.parentId) : undefined) {
-      const r = d.accesses.get(sub)
+    for (let d = this.docs.get(docId); d; d = d.parentId ? this.docs.get(d.parentId) : undefined) {
+      const r = d.accesses.get(sub)?.role
       if (r && (!best || RANK[r] > RANK[best])) best = r
     }
     return best
   }
 
-  private depth(doc: FakeDoc): number {
-    let n = 1
-    for (let d = doc; d.parentId; d = this.docs.get(d.parentId)!) n++
-    return n
+  private chain(docId: string): FakeDoc[] {
+    const docs: FakeDoc[] = []
+    for (let d = this.docs.get(docId); d; d = d.parentId ? this.docs.get(d.parentId) : undefined) docs.push(d)
+    return docs
   }
 
-  private isDeleted(doc: FakeDoc): boolean {
-    for (let d: FakeDoc | undefined = doc; d; d = d.parentId ? this.docs.get(d.parentId) : undefined) {
-      if (d.deleted) return true
+  private isDeleted(docId: string) {
+    return this.chain(docId).some((d) => d.deleted)
+  }
+
+  private rootOf(docId: string) {
+    return this.chain(docId).at(-1)!.id
+  }
+
+  private tree(rootId: string): string[] {
+    const ids = [rootId]
+    for (let i = 0; i < ids.length; i++) for (const d of this.docs.values()) if (d.parentId === ids[i]) ids.push(d.id)
+    return ids
+  }
+
+  private person(sub: string): Person {
+    const u = this.people.get(sub)
+    return { sub, email: u?.email ?? null, workplace_fqdn: u?.workplace_fqdn ?? null }
+  }
+
+  private subOf(key: string): string | null {
+    if (this.people.has(key)) return key
+    for (const [sub, u] of this.people) if (u.email.toLowerCase() === key.toLowerCase()) return sub
+    return null
+  }
+
+  private drivesOf(docId: string) {
+    return [...this.grantsById.values()]
+      .filter((g) => g.document_id === docId && g.source_kind === 'shared_drive')
+      .map((g) => ({ source_id: g.source_id, owner_instance: g.owner_instance }))
+  }
+
+  async entryPoints(people: string[], within?: string) {
+    this.calls.push(`entryPoints:${people.join(',')}${within ? `@${within}` : ''}`)
+    const results: Record<string, EntryPoints> = {}
+    const tree = within && this.docs.has(within) ? new Set(this.tree(this.rootOf(within))) : null
+    for (const key of people) {
+      const sub = this.subOf(key)
+      if (!sub) continue
+      const entries = []
+      for (const doc of this.docs.values()) {
+        const role = this.roleOf(doc.id, sub)
+        if (!role || (doc.parentId && this.roleOf(doc.parentId, sub))) continue
+        const deleted = this.isDeleted(doc.id)
+        if (deleted && role !== 'owner') continue
+        if (tree && !tree.has(doc.id)) continue
+        entries.push({ id: doc.id, title: doc.title, role, deleted, drives: this.drivesOf(doc.id) })
+      }
+      const ids = new Set(entries.map((e) => e.id))
+      results[key] = {
+        workplace_fqdn: this.people.get(sub)?.workplace_fqdn ?? null,
+        entry_points: entries,
+        others: tree ? [...tree].filter((id) => !ids.has(id)) : []
+      }
     }
-    return false
+    return results
   }
 
-  private summary(doc: FakeDoc, sub: string): DocSummary {
+  async document(id: string): Promise<DocumentInfo> {
+    const doc = this.docs.get(id)
+    if (!doc) throw new DocsError(404, 'not found')
+    const accessors = new Map<string, Person & { managed?: boolean }>()
+    for (const d of this.chain(id)) for (const [sub, a] of d.accesses) accessors.set(sub, { ...this.person(sub), managed: a.managed })
+    const owners = [...accessors.keys()].filter((sub) => this.roleOf(id, sub) === 'owner').map((sub) => this.person(sub))
+    const treeAccessors = new Map<string, Person>()
+    for (const tid of this.tree(this.rootOf(id))) for (const sub of this.docs.get(tid)!.accesses.keys()) treeAccessors.set(sub, this.person(sub))
     return {
-      id: doc.id,
+      id,
       title: doc.title,
-      userRole: this.roleOf(doc, sub),
-      depth: this.depth(doc),
-      deleted: this.isDeleted(doc)
+      parent_id: doc.parentId,
+      root_id: this.rootOf(id),
+      deleted: this.isDeleted(id),
+      owners,
+      accessors: [...accessors.values()],
+      tree_accessors: [...treeAccessors.values()],
+      grants: [...this.grantsById.values()].filter((g) => g.document_id === id).map((g) => this.grantOf(g))
     }
+  }
+
+  private grantOf(g: FakeGrant): Grant {
+    const { members: _m, membersAsOf: _a, ...grant } = g
+    return grant
+  }
+
+  async grants(source?: { kind: string; id: string }) {
+    return [...this.grantsById.values()]
+      .filter((g) => !source || (g.source_kind === source.kind && g.source_id === source.id))
+      .map((g) => this.grantOf(g))
+  }
+
+  async users() {
+    return [...this.people.keys()].map((sub) => this.person(sub))
+  }
+
+  /** The managed accesses of a document from its grants: the strongest role, a direct access wins, owners left out. */
+  private recompute(docId: string): MembersReport {
+    const doc = this.docs.get(docId)!
+    const wanted = new Map<string, Role>()
+    let count = 0
+    for (const g of this.grantsById.values()) {
+      if (g.document_id !== docId) continue
+      for (const m of g.members.values()) {
+        if (m.removed) continue
+        count++
+        const sub = this.subOf(m.email)
+        if (!sub) continue
+        const role: Role = m.read_only ? 'reader' : g.role === 'owner' ? 'administrator' : g.role
+        const current = wanted.get(sub)
+        if (!current || RANK[role] > RANK[current]) wanted.set(sub, role)
+      }
+    }
+    const report: MembersReport = { document_id: docId, member_count: count, changed: [], removed: [] }
+    for (const [sub, a] of [...doc.accesses]) {
+      if (a.managed && !wanted.has(sub)) {
+        doc.accesses.delete(sub)
+        report.removed.push(this.person(sub))
+      }
+    }
+    for (const [sub, role] of wanted) {
+      const a = doc.accesses.get(sub)
+      if (a && !a.managed) continue
+      if (this.roleOf(docId, sub) === 'owner' && !a) continue
+      if (!a || a.role !== role) {
+        doc.accesses.set(sub, { role, managed: true })
+        report.changed.push({ ...this.person(sub), role })
+      }
+    }
+    return report
+  }
+
+  async putGrantMembers(grantId: string, members: Member[], asOf: string) {
+    this.calls.push(`putMembers:${grantId}:${members.map((m) => m.email).join(',')}`)
+    const g = this.grantsById.get(grantId)
+    if (!g) throw new DocsError(404, 'not found')
+    if (g.membersAsOf && asOf < g.membersAsOf) throw new DocsError(409, 'older than the last members')
+    g.membersAsOf = asOf
+    const listed = new Set(members.map((m) => m.email.toLowerCase()))
+    for (const [email, m] of g.members) if (!listed.has(email) && m.at < asOf) m.removed = true
+    for (const m of members) {
+      const existing = g.members.get(m.email.toLowerCase())
+      if (existing && existing.at > asOf) continue
+      g.members.set(m.email.toLowerCase(), { ...m, email: m.email.toLowerCase(), at: asOf, removed: false })
+    }
+    return this.recompute(g.document_id)
+  }
+
+  async postGrantMembers(source: { kind: string; id: string }, change: { add: Member[]; remove: Member[] }, at: string) {
+    this.calls.push(`postMembers:${source.id}:+${change.add.map((m) => m.email).join(',')}-${change.remove.map((m) => m.email).join(',')}`)
+    const reports: MembersReport[] = []
+    for (const g of this.grantsById.values()) {
+      if (g.source_kind !== source.kind || g.source_id !== source.id) continue
+      for (const [list, removed] of [[change.add, false], [change.remove, true]] as const) {
+        for (const m of list) {
+          const key = m.email.toLowerCase()
+          const existing = g.members.get(key)
+          if (existing && existing.at > at) continue
+          g.members.set(key, { ...existing, ...m, email: key, at, removed })
+        }
+      }
+      reports.push(this.recompute(g.document_id))
+    }
+    return reports
+  }
+
+  async ensureDriveGrant(docId: string, grant: { sourceId: string; name: string; ownerInstance: string; role: Role }) {
+    this.calls.push(`driveGrant:${docId}:${grant.sourceId}`)
+    for (const g of this.grantsById.values()) if (g.document_id === docId && g.source_id === grant.sourceId) return { id: g.id }
+    return { id: this.addGrant(docId, { source_kind: 'shared_drive', source_id: grant.sourceId, owner_instance: grant.ownerInstance, name: grant.name, role: grant.role }) }
+  }
+
+  async deleteGrant(docId: string, grantId: string) {
+    this.calls.push(`ungrant:${grantId}`)
+    if (!this.grantsById.delete(grantId)) throw new DocsError(404, 'not found')
+    this.recompute(docId)
+  }
+
+  async ensureUser(user: { sub: string; email: string; workplaceFqdn?: string }) {
+    this.calls.push(`ensureUser:${user.sub}`)
+    const created = !this.people.has(user.sub)
+    this.people.set(user.sub, { ...this.people.get(user.sub), email: user.email, workplace_fqdn: user.workplaceFqdn ?? null })
+    return { id: user.sub, created }
+  }
+
+  async putUserSettings(settings: { email: string; language?: string | null; updatedAt?: string }) {
+    this.calls.push(`settings:${settings.email}:${settings.language ?? ''}`)
+    const sub = this.subOf(settings.email)
+    const user = sub ? this.people.get(sub) : undefined
+    if (!user || (user.settingsAt && settings.updatedAt && settings.updatedAt < user.settingsAt)) return { applied: false }
+    if (settings.language) user.language = settings.language
+    user.settingsAt = settings.updatedAt
+    return { applied: true }
   }
 
   private requireUser(sub: string) {
-    if (!this.users.has(sub)) throw new DocsError(403, 'Unknown user.')
-  }
-
-  async listEntryPoints(sub: string) {
-    this.calls.push(`list:${sub}`)
-    this.requireUser(sub)
-    const result: DocSummary[] = []
-    for (const doc of this.docs.values()) {
-      if (this.isDeleted(doc) || !this.roleOf(doc, sub)) continue
-      const parent = doc.parentId ? this.docs.get(doc.parentId) : undefined
-      if (parent && this.roleOf(parent, sub)) continue
-      result.push(this.summary(doc, sub))
-    }
-    return result
-  }
-
-  async listAccesses(sub: string, id: string) {
-    this.requireUser(sub)
-    const doc = this.docs.get(id)
-    if (!doc) throw new DocsError(404, 'not found')
-    const result: AccessSummary[] = []
-    for (let d: FakeDoc | undefined = doc; d; d = d.parentId ? this.docs.get(d.parentId) : undefined) {
-      for (const [who, role] of d.accesses) {
-        // As the API of Docs: people are named by e-mail, never by sub
-        result.push({ sub: null, email: this.users.get(who)?.email ?? null, role, documentId: d.id })
-      }
-    }
-    return result
+    if (!this.people.has(sub)) throw new DocsError(403, 'Unknown user.')
   }
 
   async getDocument(sub: string, id: string) {
     this.requireUser(sub)
     const doc = this.docs.get(id)
     if (!doc) throw new DocsError(404, 'not found')
-    if (!this.roleOf(doc, sub)) throw new DocsError(403, 'forbidden')
-    return this.summary(doc, sub)
+    const role = this.roleOf(id, sub)
+    if (!role) throw new DocsError(403, 'forbidden')
+    return { id, title: doc.title, userRole: role, deleted: this.isDeleted(id) }
   }
 
   async updateTitle(sub: string, id: string, title: string) {
@@ -114,7 +292,7 @@ export class FakeDocs implements Docs {
   async trash(sub: string, id: string) {
     this.calls.push(`trash:${sub}:${id}`)
     const doc = await this.getDocument(sub, id)
-    if (doc.userRole !== 'owner' && doc.userRole !== 'administrator') throw new DocsError(403, 'forbidden')
+    if (doc.userRole !== 'owner') throw new DocsError(403, 'forbidden')
     this.docs.get(id)!.deleted = true
   }
 
@@ -129,50 +307,8 @@ export class FakeDocs implements Docs {
   async duplicate(sub: string, id: string) {
     this.calls.push(`duplicate:${sub}:${id}`)
     const doc = await this.getDocument(sub, id)
-    const copy = `${id}-copy`
+    const copy = `${id}-copy${this.next++}`
     this.addDoc(copy, `${doc.title} (copie)`, { accesses: { [sub]: 'owner' } })
     return { id: copy }
-  }
-
-  async ensureUser(user: { sub: string; email: string }) {
-    this.calls.push(`ensureUser:${user.sub}`)
-    const created = !this.users.has(user.sub)
-    if (created) this.users.set(user.sub, { email: user.email })
-    return { id: user.sub, created }
-  }
-
-  async putUserSettings(settings: { email: string; language?: string | null; timezone?: string | null }) {
-    this.calls.push(`settings:${settings.email}:${settings.language ?? ''}:${settings.timezone ?? ''}`)
-    for (const user of this.users.values()) {
-      if (user.email.toLowerCase() === settings.email.toLowerCase()) {
-        if (settings.language) user.language = settings.language
-        if (settings.timezone) user.timezone = settings.timezone
-        return { applied: true }
-      }
-    }
-    return { applied: false }
-  }
-
-  async putManagedAccesses(docId: string, accesses: ManagedAccess[]) {
-    this.calls.push(`managed:${docId}:${accesses.map((a) => `${a.email}=${a.role}`).join(',')}`)
-    this.managed.set(docId, accesses)
-    return { created: accesses.map((a) => a.email), updated: [], removed: [], invited: [], unknown: [] }
-  }
-
-  async ensureSharedDriveGrant(docId: string, grant: { sourceId: string; name: string; role: Role; memberCount?: number }) {
-    const id = `grant-${docId}-${grant.sourceId}`
-    this.grants.set(id, { docId, sourceId: grant.sourceId, role: grant.role, memberCount: grant.memberCount })
-    this.calls.push(`grant:${docId}:${grant.sourceId}:${grant.role}`)
-    return { id }
-  }
-
-  async deleteGrant(_docId: string, grantId: string) {
-    this.grants.delete(grantId)
-    this.calls.push(`ungrant:${grantId}`)
-  }
-
-  async patchGrant(grantId: string, patch: { memberCount: number }) {
-    const g = this.grants.get(grantId)
-    if (g) g.memberCount = patch.memberCount
   }
 }

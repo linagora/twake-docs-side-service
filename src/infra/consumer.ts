@@ -48,7 +48,6 @@ export const createConsumer = (config: Config, router: Router, logger: Logger): 
       await client.close()
     },
     isReady: () => subscribed && client.isConnected(),
-    publish: (exchange, routingKey, message, options) =>
-      client.publish(exchange, routingKey, message, options)
+    publish: (exchange, routingKey, message) => client.publish(exchange, routingKey, message)
   }
 }

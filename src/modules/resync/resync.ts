@@ -1,43 +1,45 @@
 import type { Logger } from 'pino'
-import type { Sql } from '../../db.ts'
-import type { GrantSync } from '../grants/sync.ts'
-import type { EntryPoints } from '../pointers/entrypoints.ts'
+import type { Docs } from '../../product/port.ts'
+import { chunk } from '../../stack/commands.ts'
+import type { Grants } from '../grants/grants.ts'
+import type { Pointers } from '../pointers/reconcile.ts'
 
 export interface Resync {
-  /** Bring every pointer and every managed access back to what Docs says: the net under lost events. */
-  run(): Promise<{ users: number; documents: number; failures: number }>
+  /** Bring every pointer and every grant back to what the sources say: the net under lost events. */
+  run(): Promise<{ people: number; grants: number; failures: number }>
 }
 
 /**
- * The resynchronisation of the spec: at startup and every night, the entry
- * points of every known person and the accesses of every granted document are
- * recomputed. Every step is idempotent, so a lost event costs one night.
+ * The resynchronisation of the spec: at startup and every night, every grant
+ * reads its members again, then every person Docs knows gets their pointers
+ * compared with their entry points, in batches. Every step is idempotent, so
+ * a lost event costs one night.
  */
-export const createResync = (deps: { sql: Sql; entryPoints: EntryPoints; grants: GrantSync; logger: Logger }): Resync => {
-  const { sql, entryPoints, grants, logger } = deps
+export const createResync = (deps: { docs: Docs; pointers: Pointers; grants: Grants; batchSize: number; logger: Logger }): Resync => {
+  const { docs, pointers, grants, batchSize, logger } = deps
   return {
     async run() {
       let failures = 0
-      const users = await sql<{ sub: string }[]>`select sub from users order by sub`
-      for (const { sub } of users) {
+      const all = await docs.grants()
+      for (const grant of all) {
         try {
-          await entryPoints.recompute(sub)
+          await grants.sync(grant)
         } catch (err) {
           failures++
-          logger.warn({ sub, err: (err as Error).message }, 'resync: entry points failed')
+          logger.warn({ grantId: grant.id, err: (err as Error).message }, 'resync: grant failed')
         }
       }
-      const documents = await sql<{ doc_id: string }[]>`
-        select doc_id from grants union select distinct doc_id from pointers where kind = 'shared_drive'`
-      for (const { doc_id } of documents) {
+      const people = await docs.users()
+      // A batch that fails does not stop the others
+      for (const batch of chunk(people, batchSize)) {
         try {
-          await grants.syncDocument(doc_id)
+          await pointers.reconcile(batch.map((p) => ({ sub: p.sub, email: p.email, instance: p.workplace_fqdn ?? null })))
         } catch (err) {
           failures++
-          logger.warn({ docId: doc_id, err: (err as Error).message }, 'resync: accesses failed')
+          logger.warn({ people: batch.length, err: (err as Error).message }, 'resync: pointers failed')
         }
       }
-      const report = { users: users.length, documents: documents.length, failures }
+      const report = { people: people.length, grants: all.length, failures }
       logger.info(report, 'resync done')
       return report
     }

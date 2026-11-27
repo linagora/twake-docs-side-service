@@ -16,13 +16,14 @@ export type CloudEvent = z.infer<typeof cloudEvent>
 
 /** A platform event has no envelope; its identity is its message id. */
 export interface Incoming {
-  /** `(source, id)` of the inbox row */
   source: string
   id: string
   /** CloudEvent type, or the routing key of a platform event */
   type: string
   payload: unknown
   actor?: string
+  /** When the producer emitted it, for the guards of Docs */
+  time?: string
 }
 
 export class MalformedEventError extends Error {
@@ -36,7 +37,7 @@ export const parseIncoming = (
   const asEvent = cloudEvent.safeParse(message)
   if (asEvent.success) {
     const e = asEvent.data
-    return { source: e.source, id: e.id, type: e.type, payload: e.data, actor: e.twakeactor }
+    return { source: e.source, id: e.id, type: e.type, payload: e.data, actor: e.twakeactor, time: e.time }
   }
   if (!properties.messageId) {
     throw new MalformedEventError(

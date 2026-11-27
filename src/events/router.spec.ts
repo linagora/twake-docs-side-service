@@ -1,8 +1,9 @@
-import { afterAll, beforeEach, describe, expect, it } from 'vitest'
-import type { Sql } from '../db.ts'
-import { closeTestDb, silentLogger, testDb } from '../testing/db.ts'
+import pino from 'pino'
+import { describe, expect, it } from 'vitest'
 import { MalformedEventError, parseIncoming } from './envelope.ts'
 import { createRouter } from './router.ts'
+
+const silentLogger = pino({ level: 'silent' })
 
 const event = (id: string, type = 'com.twake.docs.document.created.v1') => ({
   specversion: '1.0',
@@ -15,9 +16,9 @@ const event = (id: string, type = 'com.twake.docs.document.created.v1') => ({
 })
 
 describe('parseIncoming', () => {
-  it('reads a CloudEvent', () => {
+  it('reads a CloudEvent, with its time', () => {
     const parsed = parseIncoming(event('e1'), { exchange: 'activity', routingKey: 'x' })
-    expect(parsed).toMatchObject({ source: 'twake://docs', id: 'e1', actor: 'alice', payload: { id: 'A' } })
+    expect(parsed).toMatchObject({ source: 'twake://docs', id: 'e1', actor: 'alice', time: '2026-11-24T10:00:00Z', payload: { id: 'A' } })
   })
   it('reads a platform message by its message id and routing key', () => {
     const parsed = parseIncoming({ twakeId: 'bob' }, { exchange: 'auth', routingKey: 'user.created', messageId: 'm1' })
@@ -29,51 +30,42 @@ describe('parseIncoming', () => {
 })
 
 describe('router', () => {
-  let sql: Sql
-  beforeEach(async () => {
-    sql = await testDb()
-  })
-  afterAll(closeTestDb)
-
-  it('runs a handler once per event, and tells the outcome', async () => {
+  it('runs the handler of every delivery, and tells the outcome', async () => {
     const seen: string[] = []
     const outcomes: string[] = []
     const router = createRouter(
-      sql,
       { 'com.twake.docs.document.created.v1': async (e) => void seen.push(e.id) },
       silentLogger,
       (_type, outcome) => void outcomes.push(outcome)
     )
     const props = { exchange: 'activity', routingKey: 'com.twake.docs.document.created.v1' }
     expect(await router.handle(event('e1'), props)).toBe('handled')
-    expect(await router.handle(event('e1'), props)).toBe('duplicate')
+    // No inbox: a redelivery runs again, the handlers are idempotent
+    expect(await router.handle(event('e1'), props)).toBe('handled')
     expect(await router.handle(event('e2', 'com.twake.docs.unknown.v1'), props)).toBe('unrouted')
-    expect(seen).toEqual(['e1'])
-    expect(outcomes).toEqual(['handled', 'duplicate', 'unrouted'])
+    expect(seen).toEqual(['e1', 'e1'])
+    expect(outcomes).toEqual(['handled', 'handled', 'unrouted'])
   })
 
-  it('lets a failed event be retried, and drops a malformed one', async () => {
+  it('throws a failure back to the queue, and drops a malformed event', async () => {
     let attempts = 0
     const router = createRouter(
-      sql,
       {
         'com.twake.docs.document.created.v1': async () => {
           attempts++
-          if (attempts === 1) throw new Error('Docs down')
+          throw new Error('Docs is down')
         },
-        'com.twake.docs.access.created.v1': async () => {
-          throw new MalformedEventError('no sub')
+        'com.twake.docs.document.updated.v1': async () => {
+          throw new MalformedEventError('bad payload')
         }
       },
       silentLogger
     )
     const props = { exchange: 'activity', routingKey: 'x' }
-    await expect(router.handle(event('e1'), props)).rejects.toThrow('Docs down')
-    expect(await router.handle(event('e1'), props)).toBe('handled')
+    await expect(router.handle(event('e1'), props)).rejects.toThrow('Docs is down')
+    await expect(router.handle(event('e1'), props)).rejects.toThrow('Docs is down')
     expect(attempts).toBe(2)
-    expect(await router.handle(event('e3', 'com.twake.docs.access.created.v1'), props)).toBe('dropped')
-    // A dropped event is not in the inbox: a corrected redelivery would run
-    const rows = await sql`select id from inbox`
-    expect(rows.map((r) => r.id)).toEqual(['e1'])
+    expect(await router.handle(event('e3', 'com.twake.docs.document.updated.v1'), props)).toBe('dropped')
+    expect(await router.handle({ nope: true }, props)).toBe('dropped')
   })
 })
