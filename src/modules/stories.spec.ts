@@ -378,7 +378,7 @@ describe('stories, without a database', () => {
     expect(t.docs.grantsById.size).toBe(0)
   })
 
-  it('the commands born of a gesture carry its date as asOf', async () => {
+  it('the effects of an accepted gesture carry its date as asOf, the corrections are dated now', async () => {
     t.docs.addDoc('X', 'X', { accesses: { alice: 'owner', bob: 'editor' } })
     t.docs.addDoc('Z', 'Z', { accesses: { alice: 'owner', bob: 'reader' } })
     // A refused move goes back, a refused trash is restored, a rename refused comes back, a copy is ensured
@@ -386,7 +386,10 @@ describe('stories, without a database', () => {
     await t.emit(DRIVE.fileTrashed, { id: 'x2', instance: BOB, name: 'X.docs-note', metadata: { externalId: 'X', externalRole: 'editor' }, actor: { sub: 'bob' }, updated_at: at(2) })
     await t.emit(DRIVE.fileUpdated, { id: 'z1', instance: BOB, name: 'Mine.docs-note', metadata: { externalId: 'Z', externalRole: 'reader' }, actor: { sub: 'bob' }, updated_at: at(3) })
     await t.emit(DRIVE.fileCopied, { id: 'c1', instance: ALICE, name: 'Z (copie).docs-note', metadata: { externalId: 'Z' }, actor: { sub: 'alice' }, updated_at: at(4) })
-    expect(t.stack.sent.map((it) => it.asOf)).toEqual([at(1), at(1), at(2), at(3), at(4)])
+    const dates = t.stack.sent.map((it) => it.asOf)
+    expect(dates).toHaveLength(5)
+    expect(dates.slice(0, 4).every((date) => date > at(4))).toBe(true)
+    expect(dates[4]).toBe(at(4))
   })
 
   it('a gesture of the stack without a date takes the time of the event', async () => {
@@ -394,6 +397,38 @@ describe('stories, without a database', () => {
     const time = await t.emit(DRIVE.fileTrashed, { id: 'file-N', instance: ALICE, name: 'N.docs-note', metadata: { externalId: 'N', externalRole: 'owner' }, written_by: 'drive', actor: { sub: 'alice' }, updated_at: undefined })
     expect(t.docs.docs.get('N')!.deleted).toBe(true)
     expect(t.docs.gestures.get('N')?.trash).toBe(time)
+  })
+
+  it('a gesture on a copy not yet processed aims at the copy, and the copy event then makes no second document', async () => {
+    t.docs.addDoc('M', 'Plan', { accesses: { alice: 'owner' } })
+    t.docs.addDoc('N', 'Plan', { accesses: { alice: 'owner' } })
+    const file = (doc: string, name: string) => ({ id: `copy-${doc}`, instance: ALICE, name: `${name}.docs-note`, metadata: { externalId: doc, externalCopyOf: `source-${doc}`, externalRole: 'owner' }, written_by: 'drive', actor: { sub: 'alice' } })
+    const copies = (doc: string) => [...t.docs.docs.keys()].filter((id) => id.startsWith(`${doc}-copy`))
+    // Renamed before file.copied: the copy takes the name, the original keeps its title
+    await t.emit(DRIVE.fileUpdated, file('M', 'Plan v2'))
+    expect(t.docs.docs.get('M')!.title).toBe('Plan')
+    expect(copies('M')).toHaveLength(1)
+    expect(t.docs.docs.get(copies('M')[0]!)!.title).toBe('Plan v2')
+    expect(t.stack.sent.at(-1)).toMatchObject({ op: 'ensure', fileId: 'copy-M', externalId: copies('M')[0], role: 'owner' })
+    // Trashed before file.copied: the copy goes to the trash of Docs, not the original
+    await t.emit(DRIVE.fileTrashed, file('N', 'Plan'))
+    expect(t.docs.docs.get('N')!.deleted).toBe(false)
+    expect(t.docs.docs.get(copies('N')[0]!)!.deleted).toBe(true)
+    // file.copied comes after: the same copy
+    await t.emit(DRIVE.fileCopied, file('M', 'Plan v2'))
+    await t.emit(DRIVE.fileCopied, file('N', 'Plan'))
+    expect(copies('M')).toHaveLength(1)
+    expect(copies('N')).toHaveLength(1)
+  })
+
+  it('the commands that put the state of Docs back are dated now, so a write of the service in between does not hold them back', async () => {
+    t.docs.addDoc('X', 'X', { accesses: { alice: 'owner', bob: 'editor' } })
+    // A pointer in a drive, put in the trash by an editor at t0; the service wrote it at t0+1 without lifting the trash
+    t.stack.addDrive(ACME, { id: 'team', name: 'Équipe', rootIds: ['root'], members: [] })
+    t.stack.put(ACME, { externalId: 'X', name: 'X.docs-note', dirId: 'root', driveId: 'team', trashed: true, asOf: at(0) })
+    await t.stack.send([{ op: 'ensure', instance: ACME, externalId: 'X', name: 'X.docs-note', onlyIfExists: true, asOf: at(1) }])
+    await t.emit(DRIVE.fileTrashed, { id: 'x1', instance: ACME, name: 'X.docs-note', metadata: { externalId: 'X', externalRole: 'editor' }, written_by: 'drive', actor: { sub: 'bob' }, updated_at: at(0) })
+    expect(t.stack.pointerOf(ACME, 'X')!.trashed).toBe(false)
   })
 
   it('S*: a move delivered after a newer one changes nothing', async () => {

@@ -64,6 +64,19 @@ export const driveRoutes = (deps: {
     await handler(f, externalId)
   }
 
+  /** The copy of a pointer keeps the externalId of its source until the service ensures it: a gesture on it aims at the copy. */
+  const withGesture = (handler: (f: FileEvent, externalId: string) => Promise<void>): Handler =>
+    withPointer(async (f, externalId) => {
+      if (!meta(f, 'externalCopyOf')) return handler(f, externalId)
+      if (!f.actor) return
+      const title = titleOf(f.name, options.suffix)
+      const copy = await docs.copy(externalId, { key: `${f.instance}:${f.id}`, sub: f.actor.sub, title })
+      if (!copy) return
+      await pointers.send([{ op: 'ensure', instance: f.instance, externalId: copy.id, fileId: f.id, name: pointerName(title, options.suffix), role: 'owner' }], f.updated_at)
+      // The one who copies owns the copy
+      await handler({ ...f, metadata: { ...f.metadata, externalRole: 'owner' } }, copy.id)
+    })
+
   return {
     // A pointer the service wrote in a shared drive gives the drive its grant (C2)
     [DRIVE.fileCreated]: async (event) => {
@@ -89,7 +102,7 @@ export const driveRoutes = (deps: {
       await pointers.send([{ op: 'ensure', instance: f.instance, externalId: copy.id, fileId: f.id, name: pointerName(title, options.suffix), role: 'owner' }], f.updated_at)
     }),
     // Renamed in Drive: the title of Docs follows when the person may edit (R2), else the name comes back (R3)
-    [DRIVE.fileUpdated]: withPointer(async (f, externalId) => {
+    [DRIVE.fileUpdated]: withGesture(async (f, externalId) => {
       const info = await docs.document(externalId).catch((err: unknown) => {
         if (err instanceof DocsError && err.status === 404) return null
         throw err
@@ -99,9 +112,9 @@ export const driveRoutes = (deps: {
         const done = await docs.applyGesture(externalId, { field: 'title', asOf: f.updated_at, sub: f.actor.sub, title: titleOf(f.name, options.suffix) })
         if (done !== 'forbidden') return // document.updated renames every pointer
       }
-      await pointers.send([{ op: 'ensure', instance: f.instance, externalId, fileId: f.id, name: pointerName(info.title, options.suffix), role: meta(f, 'externalRole') ?? undefined, onlyIfExists: true }], f.updated_at)
+      await pointers.send([{ op: 'ensure', instance: f.instance, externalId, fileId: f.id, name: pointerName(info.title, options.suffix), role: meta(f, 'externalRole') ?? undefined, onlyIfExists: true }])
     }),
-    [DRIVE.fileMoved]: withPointer(async (f, externalId) => {
+    [DRIVE.fileMoved]: withGesture(async (f, externalId) => {
       const from = f.from
       if (!from) return
       const left = from.drive_id || null
@@ -122,8 +135,8 @@ export const driveRoutes = (deps: {
       if (taken === 'forbidden') {
         logger.info({ externalId, instance: f.instance }, 'move refused: the pointer goes back')
         const back = { op: 'ensure' as const, instance: from.instance, externalId, name: f.name, role, dirId: from.dir_id }
-        if (from.instance === f.instance) await pointers.send([{ ...back, fileId: f.id }], f.updated_at)
-        else await pointers.send([{ op: 'remove', instance: f.instance, externalId, fileId: f.id }, back], f.updated_at)
+        if (from.instance === f.instance) await pointers.send([{ ...back, fileId: f.id }])
+        else await pointers.send([{ op: 'remove', instance: f.instance, externalId, fileId: f.id }, back])
         return
       }
       if (from.instance !== f.instance) {
@@ -133,13 +146,13 @@ export const driveRoutes = (deps: {
       if (!arrived && f.actor) await pointers.reconcile([{ sub: f.actor.sub, instance: f.instance }], externalId)
     }),
     // Only the owner trashes a document (T1); anyone else gets the pointer back (T3, T7)
-    [DRIVE.fileTrashed]: withPointer(async (f, externalId) => {
-      const restore = () => pointers.send([{ op: 'restore', instance: f.instance, externalId, fileId: f.id }], f.updated_at)
+    [DRIVE.fileTrashed]: withGesture(async (f, externalId) => {
+      const restore = () => pointers.send([{ op: 'restore', instance: f.instance, externalId, fileId: f.id }])
       if (!f.actor || meta(f, 'externalRole') !== 'owner') return restore()
       const done = await docs.applyGesture(externalId, { field: 'trash', asOf: f.updated_at, sub: f.actor.sub })
       if (done === 'forbidden') await restore()
     }),
-    [DRIVE.fileRestored]: withPointer(async (f, externalId) => {
+    [DRIVE.fileRestored]: withGesture(async (f, externalId) => {
       if (!f.actor) return
       const done = await docs.applyGesture(externalId, { field: 'restore', asOf: f.updated_at, sub: f.actor.sub })
       if (done === 'forbidden') logger.warn({ externalId }, 'Docs refused the restore')
