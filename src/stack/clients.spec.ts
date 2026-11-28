@@ -54,6 +54,7 @@ describe('the Docs client', () => {
         const u = String(url)
         if (u.includes('/documents/gone/')) return json({ applied: false, reason: 'no_document' }, 404)
         if (u.includes('/documents/noroute/')) return new Response('<html>Not found</html>', { status: 404 })
+        if (u.includes('/documents/stranger/')) return json({ applied: false, reason: 'no_user' }, 404)
         if (u.endsWith('/copies/')) return body.key === 'known' ? json({ id: 'copy-1', created: false }) : json({ id: 'copy-2', created: true }, 201)
         if (body.as_of === 'old') return json({ applied: false }, 409)
         if (body.as_of === 'denied') return json({ applied: false, reason: 'forbidden' }, 403)
@@ -72,6 +73,8 @@ describe('the Docs client', () => {
     expect(await docs.copy('doc-1', { key: 'new', sub: 'alice', title: 'T' })).toEqual({ id: 'copy-2', created: true })
     expect(await docs.copy('gone', { key: 'k', sub: 'alice', title: 'T' })).toBe(null)
     await expect(docs.copy('noroute', { key: 'k', sub: 'alice', title: 'T' })).rejects.toMatchObject({ status: 404 })
+    // A person Docs does not know yet: retried, the copy is not dropped
+    await expect(docs.copy('stranger', { key: 'k', sub: 'zoe', title: 'T' })).rejects.toMatchObject({ status: 404, reason: 'no_user' })
     expect(calls.find((c) => c.url.endsWith('/copies/'))?.url).toBe('http://docs/twake/documents/doc-1/copies/')
   })
 })

@@ -88,7 +88,12 @@ export const driveRoutes = (deps: {
     }
     const title = titleOf(f.name, options.suffix)
     const copy = await docs.copy(externalId, { key, sub, title })
-    if (!copy) return null
+    if (!copy) {
+      // Marked for good, it would open a document that is gone
+      logger.warn({ fileId: f.id, externalId }, 'a copy of a document that is gone: the file is removed')
+      await pointers.send([{ op: 'remove', instance: f.instance, externalId, fileId: f.id }])
+      return null
+    }
     await pointers.send([{ op: 'ensure', instance: f.instance, externalId: copy.id, fileId: f.id, name: pointerName(title, options.suffix), role: 'owner', onlyIfExists: true }], f.updated_at)
     // Writing a file that exists emits no file.created: the drive gets its grant here (C2)
     if (f.drive_id) await grantDrive(copy.id, f.instance, f.drive_id, f.drive_name)

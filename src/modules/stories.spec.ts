@@ -390,6 +390,15 @@ describe('stories, without a database', () => {
     expect([...t.docs.docs.keys()].filter((id) => id.startsWith('M-copy'))).toHaveLength(0)
   })
 
+  it('a copy of a document that is gone is removed, it would open nothing', async () => {
+    const original = t.stack.put(ALICE, { externalId: 'GONE', name: 'G.docs-note', role: 'owner' })
+    const copy = t.stack.copyFile(ALICE, original.fileId, 'G (copie).docs-note')
+    await t.emit(DRIVE.fileCopied, { id: copy.fileId, instance: ALICE, name: copy.name, metadata: { externalId: 'GONE', externalCopyOf: original.fileId }, written_by: 'drive', actor: { sub: 'alice' } })
+    expect(t.stack.files.get(ALICE)!.has(copy.fileId)).toBe(false)
+    expect(t.stack.files.get(ALICE)!.has(original.fileId)).toBe(true)
+    expect(t.docs.copies.size).toBe(0)
+  })
+
   it('the sync ignores a copy not taken in yet: neither kept nor removed', async () => {
     const t = setup()
     t.docs.addDoc('A', 'A', { accesses: { alice: 'owner' } })

@@ -155,7 +155,8 @@ export const createDocsClient = (options: {
       try {
         return await call<{ id: string; created: boolean }>('POST', admin(`/documents/${documentId}/copies/`), copy)
       } catch (err) {
-        if (err instanceof DocsError && err.status === 404 && err.reason) return null
+        // A person Docs does not know yet (no_user) is retried: user.created may come next
+        if (err instanceof DocsError && err.status === 404 && err.reason === 'no_document') return null
         throw err
       }
     }
