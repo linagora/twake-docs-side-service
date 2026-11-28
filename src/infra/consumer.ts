@@ -6,6 +6,8 @@ import { bindings, DEAD_LETTER_EXCHANGE, DELIVERY_LIMIT, QUEUE } from '../events
 import type { Publisher } from '../stack/commands.ts'
 
 export interface Consumer extends Publisher {
+  /** Connect to publish only, without consuming the queue */
+  connect(): Promise<void>
   start(): Promise<void>
   stop(): Promise<void>
   isReady(): boolean
@@ -22,6 +24,7 @@ export const createConsumer = (config: Config, router: Router, logger: Logger): 
   })
   let subscribed = false
   return {
+    connect: () => client.init(),
     async start() {
       await client.init()
       const [first, ...more] = bindings

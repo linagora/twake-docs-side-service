@@ -35,6 +35,15 @@ const schema = z.object({
   /** The resynchronisation runs this long after startup, then at this interval; 0 disables it */
   RESYNC_START_DELAY_SECONDS: z.coerce.number().int().nonnegative().default(60),
   RESYNC_INTERVAL_SECONDS: z.coerce.number().int().nonnegative().default(24 * 3600),
+  /**
+   * Run one resynchronisation, then exit, without consuming events: the job of
+   * a scheduler, so that it runs once whatever the number of replicas (which
+   * then set RESYNC_START_DELAY_SECONDS to 0)
+   */
+  RESYNC_ONCE: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((v) => v === 'true'),
 
   LOG_LEVEL: z.enum(['trace', 'debug', 'info', 'warn', 'error', 'fatal']).default('info'),
   HEALTH_PORT: positiveInt.default(8080)

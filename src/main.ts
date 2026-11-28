@@ -9,6 +9,7 @@ import { driveRoutes } from './modules/drive-events.ts'
 import { createGrants } from './modules/grants/grants.ts'
 import { platformRoutes } from './modules/platform-events.ts'
 import { createPointers } from './modules/pointers/reconcile.ts'
+import { runOnce } from './modules/resync/once.ts'
 import { createResync } from './modules/resync/resync.ts'
 import { createDocsClient } from './product/api.ts'
 import { createStack } from './stack/commands.ts'
@@ -58,12 +59,15 @@ const main = async () => {
     if (outcome !== 'handled') logger.info({ type, outcome }, 'event outcome')
   })
   consumer = createConsumer(config, router, logger)
+  const resync = createResync({ docs, pointers, grants, batchSize: options.batchSize, logger })
+  if (config.RESYNC_ONCE) {
+    process.exit(await runOnce({ resync, connection: consumer, logger }))
+  }
   const health = createHealthServer({ ready: () => consumer.isReady(), live: () => true }, logger)
   await health.listen({ port: config.HEALTH_PORT, host: '::' })
   await consumer.start()
 
   // The net under lost events: once after the start, then every night
-  const resync = createResync({ docs, pointers, grants, batchSize: options.batchSize, logger })
   const run = () => void resync.run().catch((err: unknown) => logger.error({ err }, 'resync failed'))
   const timers: NodeJS.Timeout[] = []
   if (config.RESYNC_START_DELAY_SECONDS > 0) {
