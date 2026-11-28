@@ -43,8 +43,17 @@ export const createGrants = (deps: { docs: Docs; stack: Stack; directory: Direct
         workplace_fqdn: m.workplaceFqdn
       }))
     } else if (grant.source_kind === 'shared_drive') {
-      const drive = grant.owner_instance ? await stack.drive(grant.owner_instance, grant.source_id) : null
-      members = (drive?.members ?? [])
+      // Without its instance the drive cannot be read: its members are unknown, not none
+      if (!grant.owner_instance) {
+        logger.warn({ grantId: grant.id }, 'a drive grant without its instance: members unknown')
+        return
+      }
+      const drive = await stack.drive(grant.owner_instance, grant.source_id)
+      if (!drive) {
+        logger.warn({ grantId: grant.id }, 'a drive grant whose drive the stack does not have: members unknown')
+        return
+      }
+      members = drive.members
         .filter((m) => m.status === 'ready' && m.email)
         .map((m) => ({ email: m.email.toLowerCase(), workplace_fqdn: hostOf(m.instance), read_only: m.readOnly }))
       // A member already holding a personal pointer sees the document in the drive now (S2)

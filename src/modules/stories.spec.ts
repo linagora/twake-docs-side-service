@@ -164,6 +164,16 @@ describe('stories, without a database', () => {
     expect(t.stack.names(BOB)).toEqual([])
   })
 
+  it('a drive grant whose instance or drive is unknown takes nobody away', async () => {
+    t.docs.addDoc('S', 'S', { accesses: { alice: 'owner' } })
+    const old = t.docs.addGrant('S', { source_kind: 'shared_drive', source_id: 'team', role: 'editor' })
+    await t.docs.putGrantMembers(old, [{ email: 'bob@example.net' }], '2026-11-27T10:00:00Z')
+    await t.emit(DOCS.grantUpdated, { document_id: 'S', grant_id: old, source_kind: 'shared_drive', source_id: 'team', owner_instance: null, role: 'editor' })
+    const lost = t.docs.addGrant('S', { source_kind: 'shared_drive', source_id: 'gone', owner_instance: ACME, role: 'editor' })
+    await t.emit(DOCS.grantUpdated, { document_id: 'S', grant_id: lost, source_kind: 'shared_drive', source_id: 'gone', owner_instance: ACME, role: 'editor' })
+    expect(t.docs.roleOf('S', 'bob')).toBe('editor')
+  })
+
   it('C1, C2: a document created from Drive goes where its creator was, in a drive only if they write to it', async () => {
     t.docs.addDoc('C', 'Notes', { accesses: { alice: 'owner' } })
     t.stack.addDrive(ACME, { id: 'team', name: 'Équipe', rootIds: ['root'], members: [{ instance: ALICE, email: 'alice@example.net', readOnly: false, status: 'ready' }] })
