@@ -6,40 +6,25 @@ import { createStack } from './commands.ts'
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
 
 describe('the stack client', () => {
-  it('publishes the commands by batches, and reads the pointers of instances by batches', async () => {
-    const published: { routingKey: string; items: unknown[] }[] = []
-    const asked: string[][] = []
+  it('publishes the commands by batches, and asks for the state of a drive', async () => {
+    const published: { exchange: string; routingKey: string; message: Record<string, unknown> }[] = []
     const stack = createStack({
-      publisher: { publish: async (_exchange, routingKey, message) => void published.push({ routingKey, items: message['items'] as unknown[] }) },
-      adminUrl: 'http://stack:6060',
-      adminUser: 'admin',
-      adminPassword: 'secret',
+      publisher: { publish: async (exchange, routingKey, message) => void published.push({ exchange, routingKey, message }) },
       app: 'docs-side-service',
       mime: 'application/vnd.twake.docs',
       folder: 'Docs',
-      batchSize: 2,
-      fetch: async (url, init) => {
-        if (String(url).endsWith('/drive')) {
-          expect(String(url)).toBe('http://stack:6060/instances/acme.example.net:4660/sharings/team/drive')
-          return json({ id: 'team', name: 'Équipe', rootIds: [], members: [] })
-        }
-        const body = JSON.parse(String(init?.body)) as { instances: string[] }
-        asked.push(body.instances)
-        expect(new Headers(init?.headers).get('Authorization')).toBe(`Basic ${Buffer.from('admin:secret').toString('base64')}`)
-        return json({ instances: Object.fromEntries(body.instances.map((i) => [i, i === 'gone' ? { error: 'not found' } : []])) })
-      }
+      batchSize: 2
     })
     const item = (instance: string) => ({ op: 'remove' as const, instance, externalId: 'd', asOf: '2026-11-27T10:00:00Z' })
     await stack.send([item('a'), item('b'), item('c')])
-    expect(published.map((p) => [p.routingKey, p.items.length])).toEqual([
-      ['drive.pointer.batch', 2],
-      ['drive.pointer.batch', 1]
+    expect(published.map((p) => [p.exchange, p.routingKey, (p.message['items'] as unknown[]).length])).toEqual([
+      ['drive', 'drive.pointer.batch', 2],
+      ['drive', 'drive.pointer.batch', 1]
     ])
-    const pointers = await stack.pointers(['a', 'b', 'gone'])
-    expect(asked).toEqual([['a', 'b'], ['gone']])
-    expect(pointers.get('a')).toEqual([])
-    expect(pointers.get('gone')).toBe(null)
-    expect((await stack.drive('acme.example.net:4660', 'team'))?.name).toBe('Équipe')
+    expect(published[0]?.message).toMatchObject({ app: 'docs-side-service', mime: 'application/vnd.twake.docs', folder: 'Docs' })
+    published.length = 0
+    await stack.describe('acme.example.net:4660', 'team')
+    expect(published).toEqual([{ exchange: 'drive', routingKey: 'drive.sharing.describe', message: { instance: 'acme.example.net:4660', sharing_id: 'team' } }])
   })
 })
 
@@ -56,6 +41,36 @@ describe('the Docs client', () => {
     })
     expect((await docs.grants({ kind: 'group', id: 's' }))[0]?.document_id).toBe('doc-1')
     expect((await docs.document('doc-1')).grants[0]?.document_id).toBe('doc-1')
+  })
+
+  it('asks the guard of the gestures, and finds a copy by its key', async () => {
+    const calls: { url: string; body: unknown }[] = []
+    const docs = createDocsClient({
+      baseUrl: 'http://docs',
+      token: 't',
+      fetch: async (url, init) => {
+        const body = JSON.parse(String(init?.body)) as { field?: string; as_of?: string; key?: string }
+        calls.push({ url: String(url), body })
+        if (String(url).endsWith('/copies/')) return body.key === 'known' ? json({ id: 'copy-1' }) : json({}, 404)
+        if (String(url).includes('/documents/gone/')) return json({}, 404)
+        return body.as_of === 'old' ? json({}, 409) : json({ applied: true })
+      }
+    })
+    expect(await docs.gesture('doc-1', 'trash', 'new')).toBe(true)
+    expect(await docs.gesture('doc-1', 'trash', 'new', true)).toBe(true)
+    expect(await docs.gesture('doc-1', 'trash', 'old')).toBe(false)
+    expect(await docs.gesture('gone', 'title', 'new')).toBe(false)
+    expect(calls.map((c) => c.body)).toEqual([
+      { field: 'trash', as_of: 'new' },
+      { field: 'trash', as_of: 'new', record: true },
+      { field: 'trash', as_of: 'old' },
+      { field: 'title', as_of: 'new' }
+    ])
+    expect(calls[0]?.url).toBe('http://docs/twake/documents/doc-1/gestures/')
+    expect(await docs.copyOf('known')).toEqual({ id: 'copy-1' })
+    expect(await docs.copyOf('unknown')).toBe(null)
+    await docs.recordCopy('copy-1', 'known')
+    expect(calls.at(-1)).toEqual({ url: 'http://docs/twake/documents/copy-1/gestures/', body: { field: 'copied_from', key: 'known', record: true } })
   })
 })
 

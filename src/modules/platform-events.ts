@@ -6,7 +6,7 @@ import { DRIVE, PLATFORM } from '../events/topology.ts'
 import type { Docs, Member } from '../product/port.ts'
 import { DocsError } from '../product/port.ts'
 import { parse } from './docs-events.ts'
-import { groupDocId, hostOf, touched } from './grants/grants.ts'
+import { groupDocId, hostOf, touched, type Grants } from './grants/grants.ts'
 import type { Pointers, Who } from './pointers/reconcile.ts'
 import { buildLanguageMapper } from './settings/language.ts'
 
@@ -48,6 +48,13 @@ const driveMember = z.object({
   status: z.string().optional()
 })
 
+/** The reply of the stack to drive.sharing.describe */
+const driveState = z.object({
+  sharing_id: z.string().min(1),
+  members: z.array(z.object({ member: z.string().min(1), email: z.string().optional(), read_only: z.boolean().optional(), status: z.string().optional() })),
+  at: z.string().min(1)
+})
+
 /** A time of the event, for the guards of Docs: the platform gives seconds or a date. */
 const timeOf = (value: string | number | undefined, event: Incoming): string => {
   if (typeof value === 'number') return new Date(value < 1e12 ? value * 1000 : value).toISOString()
@@ -58,10 +65,11 @@ const timeOf = (value: string | number | undefined, event: Incoming): string => 
 export const platformRoutes = (deps: {
   docs: Docs
   pointers: Pointers
+  grants: Grants
   languageOverrides: Record<string, string>
   logger: Logger
 }): Record<string, Handler> => {
-  const { docs, pointers, logger } = deps
+  const { docs, pointers, grants, logger } = deps
   const mapLanguage = buildLanguageMapper(deps.languageOverrides)
 
   /** Members added to or removed from every grant of a source, then their pointers. */
@@ -141,6 +149,10 @@ export const platformRoutes = (deps: {
     },
     [DRIVE.memberAdded]: async (event) => driveMemberChanged(event, false),
     [DRIVE.memberUpdated]: async (event) => driveMemberChanged(event, false),
-    [DRIVE.memberRemoved]: async (event) => driveMemberChanged(event, true)
+    [DRIVE.memberRemoved]: async (event) => driveMemberChanged(event, true),
+    [DRIVE.driveState]: async (event) => {
+      const s = parse(driveState, event)
+      await grants.driveState({ ...s, at: timeOf(s.at, event) })
+    }
   }
 }

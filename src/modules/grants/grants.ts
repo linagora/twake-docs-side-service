@@ -20,47 +20,24 @@ const who = (p: Person): Who => ({ sub: p.sub, email: p.email, instance: p.workp
 /** The people whose access a members change touched. */
 export const touched = (reports: MembersReport[]): Who[] => reports.flatMap((r) => [...r.changed, ...r.removed]).map(who)
 
+/** A shared drive as its owner holds it: the data of a sharing.drive.state event. */
+export interface DriveState {
+  sharing_id: string
+  members: { member: string; email?: string; read_only?: boolean; status?: string }[]
+  at: string
+}
+
 export interface Grants {
-  /** Reads the members of a grant at its source, gives them to Docs, and brings the pointers of those touched */
+  /** Reads the members of a group grant at its source, gives them to Docs, and brings the pointers of those touched; asks for the state of a drive grant */
   sync(grant: Grant): Promise<void>
+  /** Gives the members a drive has now to each grant on it, and brings the pointers of those touched */
+  driveState(state: DriveState): Promise<void>
 }
 
 export const createGrants = (deps: { docs: Docs; stack: Stack; directory: Directory; pointers: Pointers; logger: Logger }): Grants => {
   const { docs, stack, directory, pointers, logger } = deps
 
-  const sync = async (grant: Grant) => {
-    const asOf = new Date().toISOString()
-    let members: Member[]
-    let alsoReconcile: Who[] = []
-    if (grant.source_kind === 'group') {
-      if (!grant.organization_id || !grant.external_id) {
-        logger.warn({ grantId: grant.id }, 'a group grant without its directory entry: members unknown')
-        return
-      }
-      members = (await directory.groupMembers(grant.organization_id, grant.external_id)).map((m) => ({
-        email: m.email,
-        sub: m.sub,
-        workplace_fqdn: m.workplaceFqdn
-      }))
-    } else if (grant.source_kind === 'shared_drive') {
-      // Without its instance the drive cannot be read: its members are unknown, not none
-      if (!grant.owner_instance) {
-        logger.warn({ grantId: grant.id }, 'a drive grant without its instance: members unknown')
-        return
-      }
-      const drive = await stack.drive(grant.owner_instance, grant.source_id)
-      if (!drive) {
-        logger.warn({ grantId: grant.id }, 'a drive grant whose drive the stack does not have: members unknown')
-        return
-      }
-      members = drive.members
-        .filter((m) => m.status === 'ready' && m.email)
-        .map((m) => ({ email: m.email.toLowerCase(), workplace_fqdn: hostOf(m.instance), read_only: m.readOnly }))
-      // A member already holding a personal pointer sees the document in the drive now (S2)
-      alsoReconcile = members.map((m) => ({ sub: null, email: m.email, instance: m.workplace_fqdn }))
-    } else {
-      return
-    }
+  const putMembers = async (grant: Grant, members: Member[], asOf: string, alsoReconcile: Who[] = []) => {
     let report: MembersReport
     try {
       report = await docs.putGrantMembers(grant.id, members, asOf)
@@ -72,5 +49,40 @@ export const createGrants = (deps: { docs: Docs; stack: Stack; directory: Direct
     await pointers.reconcile([...touched([report]), ...alsoReconcile], grant.document_id)
   }
 
-  return { sync }
+  const sync = async (grant: Grant) => {
+    if (grant.source_kind === 'shared_drive') {
+      // Without its instance the drive cannot be asked: its members are unknown, not none
+      if (!grant.owner_instance) {
+        logger.warn({ grantId: grant.id }, 'a drive grant without its instance: members unknown')
+        return
+      }
+      await stack.describe(grant.owner_instance, grant.source_id)
+      return
+    }
+    if (grant.source_kind !== 'group') return
+    if (!grant.organization_id || !grant.external_id) {
+      logger.warn({ grantId: grant.id }, 'a group grant without its directory entry: members unknown')
+      return
+    }
+    const asOf = new Date().toISOString()
+    const members = (await directory.groupMembers(grant.organization_id, grant.external_id)).map((m) => ({
+      email: m.email,
+      sub: m.sub,
+      workplace_fqdn: m.workplaceFqdn
+    }))
+    await putMembers(grant, members, asOf)
+  }
+
+  const driveState = async (state: DriveState) => {
+    const members = state.members
+      .filter((m) => m.status === 'ready' && m.email)
+      .map((m) => ({ email: m.email!.toLowerCase(), workplace_fqdn: hostOf(m.member), read_only: m.read_only ?? false }))
+    // A member already holding a personal pointer sees the document in the drive now (S2)
+    const alsoReconcile = members.map((m) => ({ sub: null, email: m.email, instance: m.workplace_fqdn }))
+    for (const grant of await docs.grants({ kind: 'shared_drive', id: state.sharing_id })) {
+      await putMembers(grant, members, state.at, alsoReconcile)
+    }
+  }
+
+  return { sync, driveState }
 }

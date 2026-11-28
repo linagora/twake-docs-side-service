@@ -136,6 +136,27 @@ export const createDocsClient = (options: {
     async restore(sub, id) {
       await call('POST', api(`/documents/${id}/restore/`), undefined, sub)
     },
-    duplicate: (sub, id) => call('POST', api(`/documents/${id}/duplicate/`), { with_accesses: false }, sub)
+    duplicate: (sub, id) => call('POST', api(`/documents/${id}/duplicate/`), { with_accesses: false }, sub),
+
+    async gesture(documentId, field, asOf, record = false) {
+      try {
+        await call('POST', admin(`/documents/${documentId}/gestures/`), { field, as_of: asOf, ...(record ? { record } : {}) })
+        return true
+      } catch (err) {
+        if (err instanceof DocsError && (err.status === 409 || err.status === 404)) return false
+        throw err
+      }
+    },
+    async copyOf(key) {
+      try {
+        return await call<{ id: string }>('POST', admin('/copies/'), { key })
+      } catch (err) {
+        if (err instanceof DocsError && err.status === 404) return null
+        throw err
+      }
+    },
+    async recordCopy(documentId, key) {
+      await call('POST', admin(`/documents/${documentId}/gestures/`), { field: 'copied_from', key, record: true })
+    }
   }
 }

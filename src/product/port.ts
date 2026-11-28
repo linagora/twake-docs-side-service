@@ -19,18 +19,13 @@ export interface Person {
   workplace_fqdn?: string | null
 }
 
-export interface DriveGrantRef {
-  source_id: string
-  owner_instance: string | null
-}
-
 export interface EntryPoint {
   id: string
   title: string
   role: Role
   deleted: boolean
-  /** The shared drives with a grant on the document */
-  drives: DriveGrantRef[]
+  /** The person already sees the document through a shared drive holding it (S2) */
+  in_drive: boolean
 }
 
 export interface EntryPoints {
@@ -89,6 +84,8 @@ export interface DocSummary {
   deleted: boolean
 }
 
+export type GestureField = 'title' | 'trash' | 'move'
+
 export interface Docs {
   /** Admin: the entry points of up to 200 people named by sub or e-mail, keyed as asked, within the tree of a document if given */
   entryPoints(people: string[], within?: string): Promise<Record<string, EntryPoints>>
@@ -114,4 +111,16 @@ export interface Docs {
   trash(sub: string, id: string): Promise<void>
   restore(sub: string, id: string): Promise<void>
   duplicate(sub: string, id: string): Promise<{ id: string }>
+
+  /**
+   * Admin: the guard of Docs on the gestures made in Drive. Without `record`
+   * it only asks; with it, the date kept becomes `asOf`, after a gesture that
+   * succeeded. False when the gesture is not newer than the date kept, or the
+   * document is gone.
+   */
+  gesture(documentId: string, field: GestureField, asOf: string, record?: boolean): Promise<boolean>
+  /** Admin: the copy made for a file copied in Drive, key `instance:fileId`, or null */
+  copyOf(key: string): Promise<{ id: string } | null>
+  /** Admin: remember that the document is the copy of that key */
+  recordCopy(documentId: string, key: string): Promise<void>
 }

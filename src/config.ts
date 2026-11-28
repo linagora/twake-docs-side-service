@@ -11,11 +11,6 @@ const schema = z.object({
   /** One of the SERVER_TO_SERVER_API_TOKENS of Docs */
   DOCS_TOKEN: z.string().min(1),
 
-  /** The admin API of the stack, for the reads: pointers of instances, members of a drive */
-  STACK_ADMIN_URL: z.string().url(),
-  STACK_ADMIN_USER: z.string().min(1).default('admin'),
-  STACK_ADMIN_PASSWORD: z.string().min(1),
-
   /** ldap-rest, for the members of the organization groups (its API prefix included) */
   LDAP_REST_URL: z.string().url(),
   LDAP_REST_TOKEN: z.string().min(1),

@@ -4,7 +4,6 @@ import { DRIVE } from '../events/topology.ts'
 import type { Handler } from '../events/router.ts'
 import type { Docs } from '../product/port.ts'
 import { DocsError } from '../product/port.ts'
-import type { Stack, StackPointer } from '../stack/port.ts'
 import { parse } from './docs-events.ts'
 import { pointerName, titleOf, type PointerOptions, type Pointers } from './pointers/reconcile.ts'
 
@@ -18,6 +17,8 @@ const file = z.object({
   written_by: z.string().optional(),
   actor: z.object({ sub: z.string().min(1), email: z.string().optional() }).optional(),
   drive_id: z.string().optional(),
+  drive_name: z.string().optional(),
+  updated_at: z.string().min(1),
   from: z
     .object({ id: z.string(), instance: z.string(), dir_id: z.string().optional(), drive_id: z.string().optional() })
     .optional()
@@ -33,23 +34,18 @@ const MAY_MOVE_ACROSS_DRIVES = new Set(['owner', 'administrator'])
 
 /**
  * What people do to the pointers in Drive. The writes of the service itself
- * (`written_by`) are its echo. A gesture whose file no longer is in the state
- * the event tells is an older one, delivered late: it changes nothing.
+ * (`written_by`) are its echo. Docs keeps the date of the last gesture it
+ * applied, and refuses an older one, delivered late: it changes nothing.
  */
 export const driveRoutes = (deps: {
   docs: Docs
-  stack: Stack
   pointers: Pointers
   options: PointerOptions
   logger: Logger
 }): Record<string, Handler> => {
-  const { docs, stack, pointers, options, logger } = deps
+  const { docs, pointers, options, logger } = deps
 
   const own = (f: FileEvent) => f.written_by === options.app
-
-  /** The pointer file as the stack holds it now, or null. */
-  const now = async (f: FileEvent): Promise<StackPointer | null> =>
-    (await stack.pointers([f.instance])).get(f.instance)?.find((p) => p.fileId === f.id) ?? null
 
   const roleOf = async (sub: string, docId: string) => {
     try {
@@ -74,7 +70,7 @@ export const driveRoutes = (deps: {
       const externalId = meta(f, 'externalId')
       if (!externalId) return
       if (own(f)) {
-        if (f.drive_id) await grantDrive(externalId, f.instance, f.drive_id)
+        if (f.drive_id) await grantDrive(externalId, f.instance, f.drive_id, f.drive_name)
         return
       }
       // Written by hand (an upload with the metadata): kept if its owner may read the document
@@ -85,25 +81,27 @@ export const driveRoutes = (deps: {
     // A copy in Drive is a new document, owned by the one who copies (M5, M6)
     [DRIVE.fileCopied]: withPointer(async (f, externalId) => {
       if (!f.actor) return
-      const current = await now(f)
-      if (!current || current.externalId !== externalId) return // already turned into its own document
-      const copy = await docs.duplicate(f.actor.sub, externalId)
-      const title = titleOf(f.name, options.suffix)
-      await docs.updateTitle(f.actor.sub, copy.id, title)
-      await pointers.send([{ op: 'ensure', instance: f.instance, externalId: copy.id, fileId: f.id, name: pointerName(title, options.suffix), role: 'owner' }])
+      const key = `${f.instance}:${f.id}`
+      let copy = await docs.copyOf(key)
+      if (!copy) {
+        copy = await docs.duplicate(f.actor.sub, externalId)
+        await docs.recordCopy(copy.id, key)
+        await docs.updateTitle(f.actor.sub, copy.id, titleOf(f.name, options.suffix))
+      }
+      await pointers.send([{ op: 'ensure', instance: f.instance, externalId: copy.id, fileId: f.id, name: pointerName(titleOf(f.name, options.suffix), options.suffix), role: 'owner' }])
     }),
     // Renamed in Drive: the title of Docs follows when the person may edit (R2), else the name comes back (R3)
     [DRIVE.fileUpdated]: withPointer(async (f, externalId) => {
-      const current = await now(f)
-      if (!current || current.name !== f.name) return
       const info = await docs.document(externalId).catch((err: unknown) => {
         if (err instanceof DocsError && err.status === 404) return null
         throw err
       })
       if (!info || titleOf(f.name, options.suffix).replace(/ \(\d+\)$/, '') === info.title) return
+      if (!(await docs.gesture(externalId, 'title', f.updated_at))) return
       if (f.actor) {
         try {
           await docs.updateTitle(f.actor.sub, externalId, titleOf(f.name, options.suffix))
+          await docs.gesture(externalId, 'title', f.updated_at, true)
           return // document.updated renames every pointer
         } catch (err) {
           if (!(err instanceof DocsError)) throw err
@@ -117,6 +115,8 @@ export const driveRoutes = (deps: {
       const left = from.drive_id || null
       const arrived = f.drive_id || null
       if (left === arrived) return // within a drive or a Drive: nothing changes in Docs (S15)
+      // A move older than the last one applied changes nothing, the way back of a refused one included
+      if (!(await docs.gesture(externalId, 'move', f.updated_at))) return
       const role = meta(f, 'externalRole') ?? undefined
       // Only an owner or an administrator takes a document in or out of a shared drive (S11, S14);
       // between two drives of an organization nobody's role is known: Drive checked both
@@ -125,6 +125,7 @@ export const driveRoutes = (deps: {
         const back = { op: 'ensure' as const, instance: from.instance, externalId, name: f.name, role, dirId: from.dir_id }
         if (from.instance === f.instance) await pointers.send([{ ...back, fileId: f.id }])
         else await pointers.send([{ op: 'remove', instance: f.instance, externalId, fileId: f.id }, back])
+        await docs.gesture(externalId, 'move', f.updated_at, true)
         return
       }
       if (from.instance !== f.instance) {
@@ -137,28 +138,30 @@ export const driveRoutes = (deps: {
           if (g.document_id === externalId) await docs.deleteGrant(externalId, g.id)
         }
       }
-      if (arrived) await grantDrive(externalId, f.instance, arrived)
+      if (arrived) await grantDrive(externalId, f.instance, arrived, f.drive_name)
       else if (f.actor) await pointers.reconcile([{ sub: f.actor.sub, instance: f.instance }], externalId)
+      await docs.gesture(externalId, 'move', f.updated_at, true)
     }),
     // Only the owner trashes a document (T1); anyone else gets the pointer back (T3, T7)
     [DRIVE.fileTrashed]: withPointer(async (f, externalId) => {
-      const current = await now(f)
-      if (!current?.trashed) return
       const restore = () => pointers.send([{ op: 'restore', instance: f.instance, externalId, fileId: f.id }])
       if (!f.actor || meta(f, 'externalRole') !== 'owner') return restore()
+      if (!(await docs.gesture(externalId, 'trash', f.updated_at))) return
       try {
         await docs.trash(f.actor.sub, externalId)
+        await docs.gesture(externalId, 'trash', f.updated_at, true)
       } catch (err) {
         if (!(err instanceof DocsError)) throw err
         await restore()
       }
     }),
     [DRIVE.fileRestored]: withPointer(async (f, externalId) => {
-      const current = await now(f)
-      if (!current || current.trashed || !f.actor) return
+      if (!f.actor || !(await docs.gesture(externalId, 'trash', f.updated_at))) return
       try {
         const doc = await docs.getDocument(f.actor.sub, externalId)
         if (doc.deleted) await docs.restore(f.actor.sub, externalId)
+        // Recorded even when the document is not in the trash: the trash this restore follows may still come
+        await docs.gesture(externalId, 'trash', f.updated_at, true)
       } catch (err) {
         if (!(err instanceof DocsError)) throw err
         logger.warn({ externalId, status: err.status }, 'Docs refused the restore')
@@ -168,10 +171,8 @@ export const driveRoutes = (deps: {
     [DRIVE.fileDestroyed]: async () => {}
   }
 
-  async function grantDrive(docId: string, instance: string, sharingId: string) {
-    const drive = await stack.drive(instance, sharingId)
-    if (!drive) return
-    // grant.created gives its members their access
-    await docs.ensureDriveGrant(docId, { sourceId: sharingId, name: drive.name || sharingId, ownerInstance: instance, role: 'editor' })
+  async function grantDrive(docId: string, instance: string, sharingId: string, name?: string) {
+    // grant.created asks the stack for the members of the drive
+    await docs.ensureDriveGrant(docId, { sourceId: sharingId, name: name || sharingId, ownerInstance: instance, role: 'editor' })
   }
 }

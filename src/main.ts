@@ -36,9 +36,6 @@ const main = async () => {
   let consumer: ReturnType<typeof createConsumer>
   const stack = createStack({
     publisher: { publish: (exchange, routingKey, message) => consumer.publish(exchange, routingKey, message) },
-    adminUrl: config.STACK_ADMIN_URL,
-    adminUser: config.STACK_ADMIN_USER,
-    adminPassword: config.STACK_ADMIN_PASSWORD,
     app: options.app,
     mime: options.mime,
     folder: options.folder,
@@ -48,10 +45,11 @@ const main = async () => {
   const grants = createGrants({ docs, stack, directory, pointers, logger })
   const routes = {
     ...docsRoutes({ docs, pointers, grants, options, logger }),
-    ...driveRoutes({ docs, stack, pointers, options, logger }),
+    ...driveRoutes({ docs, pointers, options, logger }),
     ...platformRoutes({
       docs,
       pointers,
+      grants,
       languageOverrides: JSON.parse(config.LANGUAGE_MAP_OVERRIDES) as Record<string, string>,
       logger
     })

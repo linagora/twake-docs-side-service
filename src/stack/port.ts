@@ -1,4 +1,4 @@
-/** What the side service asks the stack: commands on the pointers, and two reads. */
+/** What the side service asks the stack: commands on the pointers, published on RabbitMQ. */
 
 export type PointerOp = 'ensure' | 'remove' | 'trash' | 'restore'
 
@@ -14,9 +14,31 @@ export interface PointerItem {
   member?: string
   fallback?: { instance: string; folder: string }
   onlyIfExists?: boolean
+  /** An ensure also puts the existing pointer in the trash, or takes it out */
+  trashed?: boolean
   /** When the service read what the command brings */
   asOf: string
 }
+
+/** A pointer the person is to hold; every other pointer of the scope goes. */
+export interface WantedPointer {
+  externalId: string
+  name: string
+  role?: string
+  onlyIfExists?: boolean
+  trashed?: boolean
+}
+
+/** The pointers of the instance, outside the shared drives it owns, brought to `wanted`. */
+export interface SyncItem {
+  op: 'sync'
+  instance: string
+  scope: 'personal'
+  asOf: string
+  wanted: WantedPointer[]
+}
+
+export type StackItem = PointerItem | SyncItem
 
 export interface StackPointer {
   fileId: string
@@ -46,19 +68,7 @@ export interface SharedDrive {
 
 export interface Stack {
   /** Publish commands, by batches the stack applies at its pace */
-  send(items: PointerItem[]): Promise<void>
-  /** The pointers of instances; null for an instance the stack does not know */
-  pointers(instances: string[]): Promise<Map<string, StackPointer[] | null>>
-  /** A shared drive owned by an instance, or null */
-  drive(ownerInstance: string, sharingId: string): Promise<SharedDrive | null>
-}
-
-export class StackError extends Error {
-  constructor(
-    public readonly status: number,
-    message: string
-  ) {
-    super(message)
-    this.name = 'StackError'
-  }
+  send(items: StackItem[]): Promise<void>
+  /** Ask the owner of a shared drive for its state: the stack answers with a sharing.drive.state event */
+  describe(owner: string, sharingId: string): Promise<void>
 }

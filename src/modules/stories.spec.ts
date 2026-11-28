@@ -5,7 +5,7 @@ import type { Incoming } from '../events/envelope.ts'
 import type { Handler } from '../events/router.ts'
 import { DOCS, DRIVE, PLATFORM } from '../events/topology.ts'
 import { FakeDocs } from '../product/fake.ts'
-import { FakeStack } from '../stack/commands.ts'
+import { batches, FakeStack } from '../stack/commands.ts'
 import { docsRoutes } from './docs-events.ts'
 import { driveRoutes } from './drive-events.ts'
 import { createGrants, groupDocId } from './grants/grants.ts'
@@ -19,6 +19,7 @@ const ALICE = 'alice.example.net'
 const BOB = 'bob.example.net'
 const ERIN = 'erin.example.net'
 const ACME = 'acme.example.net'
+const at = (seconds: number) => new Date(Date.UTC(2026, 10, 28, 10, 0, seconds)).toISOString()
 
 const setup = (batchSize = 200) => {
   const docs = new FakeDocs()
@@ -29,17 +30,27 @@ const setup = (batchSize = 200) => {
   const grants = createGrants({ docs, stack, directory, pointers, logger })
   const routes: Record<string, Handler> = {
     ...docsRoutes({ docs, pointers, grants, options: opts, logger }),
-    ...driveRoutes({ docs, stack, pointers, options: opts, logger }),
-    ...platformRoutes({ docs, pointers, languageOverrides: {}, logger })
+    ...driveRoutes({ docs, pointers, options: opts, logger }),
+    ...platformRoutes({ docs, pointers, grants, languageOverrides: {}, logger })
   }
   let n = 0
   const emit = async (type: string, payload: unknown, actor?: string) => {
-    const event: Incoming = { source: 'test', id: `e${n++}`, type, payload, actor, time: new Date(Date.now() + n).toISOString() }
+    const time = new Date(Date.now() + n).toISOString()
+    // The stack dates a gesture; a story that cares about the order gives its own date
+    const data = type.startsWith('com.twake.drive.file.') ? { updated_at: time, ...(payload as object) } : payload
+    const event: Incoming = { source: 'test', id: `e${n++}`, type, payload: data, actor, time }
     await routes[type]!(event)
+  }
+  /** What the stack answers to the describe commands published since the last answer */
+  const answer = async () => {
+    for (const d of stack.described.splice(0)) {
+      const state = stack.driveState(d.owner, d.sharingId)
+      if (state) await emit(DRIVE.driveState, state)
+    }
   }
   const resync = createResync({ docs, pointers, grants, batchSize, logger })
   for (const who of ['alice', 'bob', 'erin', 'frank']) docs.addUser(who, `${who}@example.net`)
-  return { docs, stack, directory, emit, resync }
+  return { docs, stack, directory, emit, answer, resync }
 }
 
 const access = (docId: string, sub: string, extra: Record<string, unknown> = {}) => ({
@@ -157,11 +168,49 @@ describe('stories, without a database', () => {
     t.stack.addDrive(ACME, { id: 'team', name: 'Équipe', rootIds: ['root'], members: [{ instance: BOB, email: 'bob@example.net', readOnly: false, status: 'ready' }] })
     t.stack.put(ACME, { externalId: 'S', name: 'S.docs-note', dirId: 'root', driveId: 'team' })
     // The pointer arrives in the drive: Drive moved it, the stack tells it
-    await t.emit(DRIVE.fileMoved, { id: t.stack.pointerOf(ACME, 'S')!.fileId, instance: ACME, name: 'S.docs-note', metadata: { externalId: 'S' }, drive_id: 'team', from: { id: 'x', instance: ALICE, dir_id: 'd', drive_id: '' } })
+    await t.emit(DRIVE.fileMoved, { id: t.stack.pointerOf(ACME, 'S')!.fileId, instance: ACME, name: 'S.docs-note', metadata: { externalId: 'S' }, drive_id: 'team', drive_name: 'Équipe', from: { id: 'x', instance: ALICE, dir_id: 'd', drive_id: '' } })
     expect(t.docs.grantsById.size).toBe(1)
     const [grant] = await t.docs.grants()
+    expect(grant!.name).toBe('Équipe')
     await t.emit(DOCS.grantCreated, { document_id: 'S', grant_id: grant!.id, source_kind: 'shared_drive', source_id: 'team', owner_instance: ACME, role: 'editor' })
+    await t.answer()
     expect(t.stack.names(BOB)).toEqual([])
+    // The night does not give it back
+    await t.resync.run()
+    expect(t.stack.names(BOB)).toEqual([])
+  })
+
+  it('the first grant of a drive asks the stack for its members, and the answer gives them their access', async () => {
+    t.docs.addDoc('S', 'S', { accesses: { alice: 'owner' } })
+    t.stack.addDrive(ACME, {
+      id: 'team',
+      name: 'Équipe',
+      rootIds: ['root'],
+      members: [
+        { instance: BOB, email: 'Bob@example.net', readOnly: false, status: 'ready' },
+        { instance: ERIN, email: 'erin@example.net', readOnly: true, status: 'ready' },
+        { instance: 'frank.example.net', email: 'frank@example.net', readOnly: false, status: 'pending' }
+      ]
+    })
+    const grantId = t.docs.addGrant('S', { source_kind: 'shared_drive', source_id: 'team', owner_instance: ACME, role: 'editor' })
+    await t.emit(DOCS.grantCreated, { document_id: 'S', grant_id: grantId, source_kind: 'shared_drive', source_id: 'team', owner_instance: ACME, role: 'editor' })
+    expect(t.stack.described).toEqual([{ owner: ACME, sharingId: 'team' }])
+    expect(t.docs.roleOf('S', 'bob')).toBe(null)
+    await t.answer()
+    expect(t.docs.roleOf('S', 'bob')).toBe('editor')
+    expect(t.docs.roleOf('S', 'erin')).toBe('reader')
+    expect(t.docs.roleOf('S', 'frank')).toBe(null)
+    // They see the document in the drive: no pointer of their own
+    expect(t.stack.names(BOB)).toEqual([])
+    expect(t.stack.names(ERIN)).toEqual([])
+  })
+
+  it('the night asks once for a drive holding several documents', async () => {
+    t.docs.addDoc('S1', 'S1', { accesses: { alice: 'owner' } })
+    t.docs.addDoc('S2', 'S2', { accesses: { alice: 'owner' } })
+    for (const doc of ['S1', 'S2']) t.docs.addGrant(doc, { source_kind: 'shared_drive', source_id: 'team', owner_instance: ACME, role: 'editor' })
+    await t.resync.run()
+    expect(t.stack.described).toEqual([{ owner: ACME, sharingId: 'team' }])
   })
 
   it('a drive grant whose instance or drive is unknown takes nobody away', async () => {
@@ -171,6 +220,7 @@ describe('stories, without a database', () => {
     await t.emit(DOCS.grantUpdated, { document_id: 'S', grant_id: old, source_kind: 'shared_drive', source_id: 'team', owner_instance: null, role: 'editor' })
     const lost = t.docs.addGrant('S', { source_kind: 'shared_drive', source_id: 'gone', owner_instance: ACME, role: 'editor' })
     await t.emit(DOCS.grantUpdated, { document_id: 'S', grant_id: lost, source_kind: 'shared_drive', source_id: 'gone', owner_instance: ACME, role: 'editor' })
+    expect(t.stack.described).toEqual([{ owner: ACME, sharingId: 'gone' }])
     expect(t.docs.roleOf('S', 'bob')).toBe('editor')
   })
 
@@ -192,13 +242,14 @@ describe('stories, without a database', () => {
     // bob trashes his pointer: it comes back (T3)
     const bobFile = t.stack.pointerOf(BOB, 'T')!
     bobFile.trashed = true
-    await t.emit(DRIVE.fileTrashed, { id: bobFile.fileId, instance: BOB, name: bobFile.name, metadata: { externalId: 'T', externalRole: 'reader' }, written_by: 'drive', actor: { sub: 'bob' } })
+    await t.emit(DRIVE.fileTrashed, { id: bobFile.fileId, instance: BOB, name: bobFile.name, metadata: { externalId: 'T', externalRole: 'reader' }, written_by: 'drive', actor: { sub: 'bob' }, updated_at: at(1) })
     expect(t.stack.pointerOf(BOB, 'T')!.trashed).toBe(false)
     expect(t.docs.docs.get('T')!.deleted).toBe(false)
     // alice trashes hers: the document goes to the trash of Docs (T1)
     const aliceFile = t.stack.pointerOf(ALICE, 'T')!
     aliceFile.trashed = true
-    await t.emit(DRIVE.fileTrashed, { id: aliceFile.fileId, instance: ALICE, name: aliceFile.name, metadata: { externalId: 'T', externalRole: 'owner' }, written_by: 'drive', actor: { sub: 'alice' } })
+    const trash = { id: aliceFile.fileId, instance: ALICE, name: aliceFile.name, metadata: { externalId: 'T', externalRole: 'owner' }, written_by: 'drive', actor: { sub: 'alice' }, updated_at: at(2) }
+    await t.emit(DRIVE.fileTrashed, trash)
     expect(t.docs.docs.get('T')!.deleted).toBe(true)
     await t.emit(DOCS.documentTrashed, { id: 'T' })
     expect(t.stack.pointerOf(ALICE, 'T')!.trashed).toBe(true)
@@ -209,9 +260,26 @@ describe('stories, without a database', () => {
     expect(t.stack.pointerOf(ALICE, 'T')!.trashed).toBe(false)
     expect(t.stack.names(BOB)).toEqual(['T.docs-note'])
     await t.emit(DRIVE.fileRestored, { id: aliceFile.fileId, instance: ALICE, name: aliceFile.name, metadata: { externalId: 'T' }, written_by: 'docs-side-service', actor: { sub: 'alice' } })
-    // An old trash gesture, delivered after the restore: the file is not in the trash, nothing happens
-    await t.emit(DRIVE.fileTrashed, { id: aliceFile.fileId, instance: ALICE, name: aliceFile.name, metadata: { externalId: 'T', externalRole: 'owner' }, written_by: 'drive', actor: { sub: 'alice' } })
+    // The same trash gesture delivered again: Docs kept its date, nothing happens
+    await t.emit(DRIVE.fileTrashed, trash)
     expect(t.docs.docs.get('T')!.deleted).toBe(false)
+  })
+
+  it('T1, T2: a trash delivered after the restore that follows it changes nothing, in either order', async () => {
+    for (const doc of ['T1', 'T2']) t.docs.addDoc(doc, doc, { accesses: { alice: 'owner' } })
+    const gesture = (type: string, doc: string, seconds: number) =>
+      t.emit(type, { id: `file-${doc}`, instance: ALICE, name: `${doc}.docs-note`, metadata: { externalId: doc, externalRole: 'owner' }, written_by: 'drive', actor: { sub: 'alice' }, updated_at: at(seconds) })
+    // In order, then the trash again, late
+    await gesture(DRIVE.fileTrashed, 'T1', 1)
+    expect(t.docs.docs.get('T1')!.deleted).toBe(true)
+    await gesture(DRIVE.fileRestored, 'T1', 2)
+    expect(t.docs.docs.get('T1')!.deleted).toBe(false)
+    await gesture(DRIVE.fileTrashed, 'T1', 1)
+    expect(t.docs.docs.get('T1')!.deleted).toBe(false)
+    // The restore first: it is kept, and the older trash is refused
+    await gesture(DRIVE.fileRestored, 'T2', 2)
+    await gesture(DRIVE.fileTrashed, 'T2', 1)
+    expect(t.docs.docs.get('T2')!.deleted).toBe(false)
   })
 
   it('R2, R3: a rename in Drive changes the title for an editor, and comes back for a reader', async () => {
@@ -237,20 +305,65 @@ describe('stories, without a database', () => {
     expect(t.stack.names(BOB)).toEqual(['Newest.docs-note'])
   })
 
+  it('R2: a rename delivered after a newer title, from Drive or from Docs, changes nothing', async () => {
+    t.docs.addDoc('R', 'Old', { accesses: { alice: 'owner' } })
+    await t.emit(DOCS.accessCreated, access('R', 'alice'))
+    const file = t.stack.pointerOf(ALICE, 'R')!
+    const rename = (title: string, seconds: number) =>
+      t.emit(DRIVE.fileUpdated, { id: file.fileId, instance: ALICE, name: `${title}.docs-note`, metadata: { externalId: 'R', externalRole: 'owner' }, written_by: 'drive', actor: { sub: 'alice' }, updated_at: at(seconds) })
+    await rename('New', 2)
+    expect(t.docs.docs.get('R')!.title).toBe('New')
+    await rename('Older', 1)
+    expect(t.docs.docs.get('R')!.title).toBe('New')
+    // A title set in Docs after that: its date is kept as well
+    t.docs.docs.get('R')!.title = 'From Docs'
+    t.docs.gestures.set('R', { title: at(5) })
+    await rename('Newer in Drive', 4)
+    expect(t.docs.docs.get('R')!.title).toBe('From Docs')
+  })
+
   it('M5: a copy in Drive becomes a document of its own, once', async () => {
     t.docs.addDoc('M', 'M', { accesses: { alice: 'owner' } })
-    const copy = { fileId: 'copy-file', externalId: 'M', name: 'M (copie).docs-note', mime: options.mime, dirId: 'd', trashed: false }
-    const event = { id: 'copy-file', instance: ALICE, name: copy.name, metadata: { externalId: 'M' }, written_by: 'drive', actor: { sub: 'alice' } }
-    // The copied file still carries the externalId of the source (the fake keys its files by externalId: the read is stubbed)
-    t.stack.pointers = async () => new Map([[ALICE, [copy]]])
+    const event = { id: 'copy-file', instance: ALICE, name: 'M (copie).docs-note', metadata: { externalId: 'M' }, written_by: 'drive', actor: { sub: 'alice' } }
     await t.emit(DRIVE.fileCopied, event)
     const copies = () => [...t.docs.docs.keys()].filter((id) => id.startsWith('M-copy'))
     expect(copies()).toHaveLength(1)
+    expect(t.docs.docs.get(copies()[0]!)!.title).toBe('M (copie)')
     expect(t.stack.sent.at(-1)).toMatchObject({ op: 'ensure', fileId: 'copy-file', externalId: copies()[0], role: 'owner' })
-    // Delivered again: the file now stands for the copy, nothing is duplicated
-    t.stack.pointers = async () => new Map([[ALICE, [{ ...copy, externalId: copies()[0]! }]]])
+    // Delivered again: the key finds the copy, nothing is duplicated, the same pointer is asked
     await t.emit(DRIVE.fileCopied, event)
     expect(copies()).toHaveLength(1)
+    expect(t.stack.sent.at(-1)).toMatchObject({ op: 'ensure', fileId: 'copy-file', externalId: copies()[0] })
+    expect(t.docs.calls.filter((c) => c.startsWith('duplicate:'))).toHaveLength(1)
+  })
+
+  it('S*: a move delivered after a newer one changes nothing', async () => {
+    t.docs.addDoc('X', 'X', { accesses: { alice: 'owner' } })
+    const into = { id: 'x-in', instance: ACME, name: 'X.docs-note', metadata: { externalId: 'X', externalRole: 'owner' }, drive_id: 'team', drive_name: 'Équipe', actor: { sub: 'alice' }, from: { id: 'x-old', instance: ALICE, dir_id: 'docs', drive_id: '' }, updated_at: at(1) }
+    const out = { id: 'x-out', instance: ALICE, name: 'X.docs-note', metadata: { externalId: 'X', externalRole: 'owner' }, actor: { sub: 'alice' }, from: { id: 'x-in', instance: ACME, dir_id: 'root', drive_id: 'team' }, updated_at: at(2) }
+    await t.emit(DRIVE.fileMoved, into)
+    expect(t.docs.grantsById.size).toBe(1)
+    await t.emit(DRIVE.fileMoved, out)
+    expect(t.docs.grantsById.size).toBe(0)
+    // The first move again, late: the grant of the drive left does not come back
+    await t.emit(DRIVE.fileMoved, into)
+    expect(t.docs.grantsById.size).toBe(0)
+  })
+
+  it('gestures delivered after a pause of the service, in the reverse order, end where they would have in order', async () => {
+    t.docs.addDoc('P', 'Zero', { accesses: { alice: 'owner' } })
+    await t.emit(DOCS.accessCreated, access('P', 'alice'))
+    const file = t.stack.pointerOf(ALICE, 'P')!
+    const base = { id: file.fileId, instance: ALICE, metadata: { externalId: 'P', externalRole: 'owner' }, written_by: 'drive', actor: { sub: 'alice' } }
+    const gestures = [
+      [DRIVE.fileUpdated, { ...base, name: 'One.docs-note', updated_at: at(1) }],
+      [DRIVE.fileTrashed, { ...base, name: 'One.docs-note', updated_at: at(2) }],
+      [DRIVE.fileRestored, { ...base, name: 'One.docs-note', updated_at: at(3) }],
+      [DRIVE.fileUpdated, { ...base, name: 'Two.docs-note', updated_at: at(4) }]
+    ] as const
+    for (const [type, payload] of [...gestures].reverse()) await t.emit(type, payload)
+    expect(t.docs.docs.get('P')!.title).toBe('Two')
+    expect(t.docs.docs.get('P')!.deleted).toBe(false)
   })
 
   it('S11: a reader moving a pointer into a drive gets it back where it was', async () => {
@@ -289,6 +402,41 @@ describe('batches and the resynchronisation', () => {
     expect(t.docs.calls.filter((c) => c.startsWith('entryPoints:')).length).toBe(2)
   })
 
+  it('the sync keeps a pointer written after its read, and leaves the pointers of a drive the person owns', async () => {
+    const t = setup(2)
+    t.docs.addDoc('A', 'A', { accesses: { alice: 'owner' } })
+    t.stack.addDrive(ALICE, { id: 'mine', name: 'Mine', rootIds: ['root'], members: [] })
+    t.stack.put(ALICE, { externalId: 'in-drive', name: 'Shared.docs-note', dirId: 'root', driveId: 'mine' })
+    t.stack.put(ALICE, { externalId: 'stale', name: 'Stale.docs-note' })
+    t.stack.put(ALICE, { externalId: 'late', name: 'Late.docs-note', asOf: '2099-01-01T00:00:00.000Z' })
+    await t.resync.run()
+    expect(t.stack.names(ALICE)).toEqual(['A.docs-note', 'Late.docs-note', 'Shared.docs-note'])
+  })
+
+  it('the sync aligns the trash of the owner pointer on Docs, and creates none for a document in the trash', async () => {
+    const t = setup()
+    t.docs.addDoc('A', 'A', { accesses: { alice: 'owner' } })
+    t.docs.addDoc('B', 'B', { accesses: { alice: 'owner' } })
+    t.docs.addDoc('C', 'C', { accesses: { alice: 'owner', bob: 'reader' } })
+    t.docs.docs.get('B')!.deleted = true
+    t.docs.docs.get('C')!.deleted = true
+    t.stack.put(ALICE, { externalId: 'A', name: 'A.docs-note', role: 'owner', trashed: true })
+    t.stack.put(ALICE, { externalId: 'B', name: 'B.docs-note', role: 'owner' })
+    t.stack.put(BOB, { externalId: 'C', name: 'C.docs-note', role: 'reader' })
+    await t.resync.run()
+    expect(t.stack.pointerOf(ALICE, 'A')!.trashed).toBe(false)
+    expect(t.stack.pointerOf(ALICE, 'B')!.trashed).toBe(true)
+    expect(t.stack.pointerOf(ALICE, 'C')).toBe(null)
+    expect(t.stack.pointerOf(BOB, 'C')).toBe(null)
+  })
+
+  it('a sync is cut at the batch size and at 5 000 wanted entries', () => {
+    const sync = (n: number) => ({ op: 'sync' as const, instance: ALICE, scope: 'personal' as const, asOf: at(1), wanted: Array.from({ length: n }, (_, i) => ({ externalId: `d${i}`, name: `d${i}` })) })
+    expect(batches([sync(3000), sync(2000), sync(1)], 200).map((b) => b.length)).toEqual([2, 1])
+    expect(batches([sync(6000), sync(1)], 200).map((b) => b.length)).toEqual([1, 1])
+    expect(batches([sync(1), sync(1), sync(1)], 2).map((b) => b.length)).toEqual([2, 1])
+  })
+
   it('B7, F4: the night puts back a pointer removed by hand and takes away an extra one', async () => {
     const t = setup(2)
     t.docs.addDoc('A', 'A', { accesses: { alice: 'owner', bob: 'reader' } })
@@ -298,9 +446,10 @@ describe('batches and the resynchronisation', () => {
     expect(report.failures).toBe(0)
     expect(t.stack.names(ALICE)).toEqual(['A.docs-note'])
     expect(t.stack.names(BOB)).toEqual(['A.docs-note', 'Board.boards'])
-    // Nothing more to do the next night
-    const sent = t.stack.sent.length
+    // The next night the stack finds nothing to write: its pointers are as they were
+    const state = () => JSON.stringify([...t.stack.files].map(([instance, map]) => [instance, [...map.values()]]))
+    const before = state()
     await t.resync.run()
-    expect(t.stack.sent.length).toBe(sent)
+    expect(state()).toBe(before)
   })
 })

@@ -21,7 +21,14 @@ export const createResync = (deps: { docs: Docs; pointers: Pointers; grants: Gra
     async run() {
       let failures = 0
       const all = await docs.grants()
+      // A drive is asked once, whatever the number of grants on it
+      const asked = new Set<string>()
       for (const grant of all) {
+        if (grant.source_kind === 'shared_drive') {
+          const drive = `${grant.owner_instance}/${grant.source_id}`
+          if (asked.has(drive)) continue
+          asked.add(drive)
+        }
         try {
           await grants.sync(grant)
         } catch (err) {

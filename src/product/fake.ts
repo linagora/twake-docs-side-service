@@ -1,4 +1,4 @@
-import type { Docs, DocumentInfo, EntryPoints, Grant, Member, MembersReport, Person, Role } from './port.ts'
+import type { Docs, DocumentInfo, EntryPoints, Grant, GestureField, Member, MembersReport, Person, Role } from './port.ts'
 import { DocsError } from './port.ts'
 
 interface FakeAccess {
@@ -34,6 +34,8 @@ export class FakeDocs implements Docs {
   docs = new Map<string, FakeDoc>()
   people = new Map<string, { email: string; workplace_fqdn: string | null; language?: string; settingsAt?: string }>()
   grantsById = new Map<string, FakeGrant>()
+  gestures = new Map<string, Partial<Record<GestureField, string>>>()
+  copies = new Map<string, string>()
   calls: string[] = []
   private next = 1
 
@@ -102,10 +104,18 @@ export class FakeDocs implements Docs {
     return null
   }
 
-  private drivesOf(docId: string) {
-    return [...this.grantsById.values()]
-      .filter((g) => g.document_id === docId && g.source_kind === 'shared_drive')
-      .map((g) => ({ source_id: g.source_id, owner_instance: g.owner_instance }))
+  /** A member, not removed, of a shared drive grant of the document, by e-mail or instance */
+  private inDrive(docId: string, sub: string) {
+    const person = this.people.get(sub)
+    if (!person) return false
+    return [...this.grantsById.values()].some(
+      (g) =>
+        g.document_id === docId &&
+        g.source_kind === 'shared_drive' &&
+        [...g.members.values()].some(
+          (m) => !m.removed && (m.email.toLowerCase() === person.email.toLowerCase() || (!!m.workplace_fqdn && m.workplace_fqdn === person.workplace_fqdn))
+        )
+    )
   }
 
   async entryPoints(people: string[], within?: string) {
@@ -123,7 +133,7 @@ export class FakeDocs implements Docs {
         const deleted = this.isDeleted(doc.id)
         if (deleted && role !== 'owner') continue
         if (tree && !tree.has(doc.id)) continue
-        entries.push({ id: doc.id, title: doc.title, role, deleted, drives: this.drivesOf(doc.id) })
+        entries.push({ id: doc.id, title: doc.title, role, deleted, in_drive: this.inDrive(doc.id, sub) })
       }
       const ids = new Set(entries.map((e) => e.id))
       results[key] = {
@@ -313,5 +323,24 @@ export class FakeDocs implements Docs {
     const copy = `${id}-copy${this.next++}`
     this.addDoc(copy, `${doc.title} (copie)`, { accesses: { [sub]: 'owner' } })
     return { id: copy }
+  }
+
+  async gesture(documentId: string, field: GestureField, asOf: string, record = false) {
+    this.calls.push(`gesture:${field}:${documentId}:${record ? 'record' : 'check'}`)
+    if (!this.docs.has(documentId)) return false
+    const kept = this.gestures.get(documentId)?.[field]
+    if (kept && asOf <= kept) return false
+    if (record) this.gestures.set(documentId, { ...this.gestures.get(documentId), [field]: asOf })
+    return true
+  }
+
+  async copyOf(key: string) {
+    const id = this.copies.get(key)
+    return id ? { id } : null
+  }
+
+  async recordCopy(documentId: string, key: string) {
+    this.calls.push(`recordCopy:${documentId}:${key}`)
+    this.copies.set(key, documentId)
   }
 }

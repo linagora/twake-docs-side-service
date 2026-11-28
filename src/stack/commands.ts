@@ -1,8 +1,8 @@
-import type { PointerItem, SharedDrive, Stack, StackPointer } from './port.ts'
-import { StackError } from './port.ts'
+import type { PointerItem, SharedDrive, Stack, StackItem, StackPointer, SyncItem } from './port.ts'
 
 export const EXCHANGE = 'drive'
 export const BATCH = 'drive.pointer.batch'
+export const DESCRIBE = 'drive.sharing.describe'
 
 export interface Publisher {
   publish(exchange: string, routingKey: string, message: Record<string, unknown>): Promise<void>
@@ -14,78 +14,61 @@ export const chunk = <T>(items: T[], size: number): T[][] => {
   return chunks
 }
 
+/** The most `wanted` entries of the sync items one message carries */
+export const MAX_WANTED = 5000
+
+/** Batches of at most `size` items, and at most MAX_WANTED wanted entries (a lone item goes through whole). */
+export const batches = (items: StackItem[], size: number): StackItem[][] => {
+  const result: StackItem[][] = []
+  let current: StackItem[] = []
+  let wanted = 0
+  for (const item of items) {
+    const count = item.op === 'sync' ? item.wanted.length : 0
+    if (current.length > 0 && (current.length >= size || wanted + count > MAX_WANTED)) {
+      result.push(current)
+      current = []
+      wanted = 0
+    }
+    current.push(item)
+    wanted += count
+  }
+  if (current.length > 0) result.push(current)
+  return result
+}
+
 /**
  * The stack: commands published on RabbitMQ (with publisher confirms, before
  * the event is acknowledged: a crash in between sends them again, which
- * changes nothing), reads through its admin API.
+ * changes nothing). Nothing is read from it: its answers are events.
  */
 export const createStack = (options: {
   publisher: Publisher
-  adminUrl: string
-  adminUser: string
-  adminPassword: string
   app: string
   mime: string
   folder: string
   batchSize: number
-  fetch?: typeof fetch
-  timeoutMs?: number
-}): Stack => {
-  const base = options.adminUrl.replace(/\/$/, '')
-  const doFetch = options.fetch ?? fetch
-  const auth = `Basic ${Buffer.from(`${options.adminUser}:${options.adminPassword}`).toString('base64')}`
-
-  const call = async <T>(method: string, path: string, body?: unknown): Promise<T | null> => {
-    const response = await doFetch(`${base}${path}`, {
-      method,
-      headers: { Authorization: auth, Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}) },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(options.timeoutMs ?? 30_000)
-    })
-    if (response.status === 404) return null
-    if (!response.ok) {
-      const text = await response.text().catch(() => '')
-      throw new StackError(response.status, `${method} ${path}: ${response.status} ${text}`)
+}): Stack => ({
+  async send(items) {
+    for (const batch of batches(items, options.batchSize)) {
+      await options.publisher.publish(EXCHANGE, BATCH, {
+        app: options.app,
+        mime: options.mime,
+        folder: options.folder,
+        items: batch
+      })
     }
-    return (await response.json()) as T
-  }
-
-  return {
-    async send(items) {
-      for (const batch of chunk(items, options.batchSize)) {
-        await options.publisher.publish(EXCHANGE, BATCH, {
-          app: options.app,
-          mime: options.mime,
-          folder: options.folder,
-          items: batch
-        })
-      }
-    },
-    async pointers(instances) {
-      const result = new Map<string, StackPointer[] | null>()
-      for (const batch of chunk([...new Set(instances)], options.batchSize)) {
-        const res = await call<{ instances: Record<string, StackPointer[] | { error: string }> }>(
-          'POST',
-          '/instances/pointers/query',
-          { instances: batch }
-        )
-        for (const [instance, value] of Object.entries(res?.instances ?? {})) {
-          result.set(instance, Array.isArray(value) ? value : null)
-        }
-      }
-      return result
-    },
-    // The stack reads the domain of the path as it is: its port stays `:4660`, not `%3A4660`
-    drive: (owner, sharingId) => call<SharedDrive>('GET', `/instances/${owner}/sharings/${encodeURIComponent(sharingId)}/drive`)
-  }
-}
+  },
+  describe: (owner, sharingId) => options.publisher.publish(EXCHANGE, DESCRIBE, { instance: owner, sharing_id: sharingId })
+})
 
 /** The stack in memory: it applies the commands as the real one does. */
 export class FakeStack implements Stack {
   /** instance -> externalId -> pointer */
   files = new Map<string, Map<string, StackPointer & { asOf: string }>>()
   drives = new Map<string, SharedDrive & { owner: string }>()
-  sent: PointerItem[] = []
+  mime = 'application/vnd.twake.docs'
+  sent: StackItem[] = []
+  described: { owner: string; sharingId: string }[] = []
   batches = 0
   private next = 1
 
@@ -103,7 +86,7 @@ export class FakeStack implements Stack {
     this.files.set(instance, map)
     map.set(pointer.externalId, {
       fileId: `f${this.next++}`,
-      mime: 'application/vnd.twake.docs',
+      mime: this.mime,
       dirId: 'docs-folder',
       trashed: false,
       asOf: '',
@@ -115,11 +98,54 @@ export class FakeStack implements Stack {
     this.drives.set(drive.id, { ...drive, owner })
   }
 
-  async send(items: PointerItem[]) {
+  /** The sharing.drive.state event the stack publishes for a drive its owner holds, or null. */
+  driveState(owner: string, sharingId: string, at = new Date().toISOString()) {
+    const d = this.drives.get(sharingId)
+    if (!d || d.owner !== owner) return null
+    return {
+      sharing_id: d.id,
+      instance: owner,
+      name: d.name,
+      file_ids: d.rootIds,
+      members: d.members.map((m) => ({ member: `https://${m.instance}`, email: m.email, read_only: m.readOnly, status: m.status })),
+      at
+    }
+  }
+
+  async describe(owner: string, sharingId: string) {
+    this.described.push({ owner, sharingId })
+  }
+
+  async send(items: StackItem[]) {
     this.batches++
     for (const it of items) {
       this.sent.push(it)
-      this.apply(it)
+      if (it.op === 'sync') this.applySync(it)
+      else this.apply(it)
+    }
+  }
+
+  private ownsDriveOf(instance: string, pointer: StackPointer) {
+    return !!pointer.driveId && this.drives.get(pointer.driveId)?.owner === instance
+  }
+
+  private applySync(it: SyncItem) {
+    const scope = [...(this.files.get(it.instance)?.values() ?? [])].filter((p) => p.mime === this.mime && !this.ownsDriveOf(it.instance, p))
+    const wanted = new Set(it.wanted.map((w) => w.externalId))
+    for (const w of it.wanted) {
+      const current = this.pointerOf(it.instance, w.externalId)
+      if (current && !scope.includes(current)) continue
+      if (!current && w.onlyIfExists) continue
+      const unchanged =
+        current &&
+        (current.trashed || current.name === w.name) &&
+        (current.role ?? undefined) === w.role &&
+        (w.trashed === undefined || w.trashed === current.trashed)
+      if (unchanged) continue
+      this.apply({ op: 'ensure', instance: it.instance, externalId: w.externalId, name: w.name, role: w.role, onlyIfExists: w.onlyIfExists, trashed: w.trashed, asOf: it.asOf })
+    }
+    for (const p of scope) {
+      if (!wanted.has(p.externalId)) this.apply({ op: 'remove', instance: it.instance, externalId: p.externalId, asOf: it.asOf })
     }
   }
 
@@ -146,6 +172,7 @@ export class FakeStack implements Stack {
           }
           return
         }
+        if (it.trashed !== undefined) current.trashed = it.trashed
         current.name = it.name ?? current.name
         current.role = it.role
         if (it.dirId && !current.trashed) current.dirId = it.dirId
@@ -160,17 +187,5 @@ export class FakeStack implements Stack {
         current.trashed = it.op === 'trash'
         current.asOf = it.asOf
     }
-  }
-
-  async pointers(instances: string[]) {
-    const result = new Map<string, StackPointer[] | null>()
-    for (const instance of instances) result.set(instance, [...(this.files.get(instance)?.values() ?? [])].map((p) => ({ ...p })))
-    return result
-  }
-
-  async drive(owner: string, sharingId: string) {
-    const d = this.drives.get(sharingId)
-    if (!d || d.owner !== owner) return null
-    return { id: d.id, name: d.name, rootIds: d.rootIds, members: d.members }
   }
 }
