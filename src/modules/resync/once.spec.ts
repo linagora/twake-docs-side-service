@@ -26,6 +26,21 @@ describe('the resynchronisation of a scheduled job', () => {
     expect(calls).toEqual(['connect', 'stop'])
   })
 
+  it('gives the hand back when the connection never closes, and leaves no timer behind', async () => {
+    const timers = () => process.getActiveResourcesInfo().filter((r) => r === 'Timeout').length
+    const before = timers()
+    const stuck = { connect: async () => {}, stop: () => new Promise<void>(() => {}) }
+    const resync: Resync = { run: async () => ({ people: 0, grants: 0, failures: 0 }) }
+    const started = Date.now()
+    expect(await runOnce({ resync, connection: stuck, logger, closeTimeoutMs: 50 })).toBe(0)
+    expect(Date.now() - started).toBeLessThan(1000)
+    expect(timers()).toBe(before)
+    // A close that resolves clears its timer too
+    const quick = { connect: async () => {}, stop: async () => {} }
+    expect(await runOnce({ resync, connection: quick, logger, closeTimeoutMs: 60_000 })).toBe(0)
+    expect(timers()).toBe(before)
+  })
+
   it('is off unless asked, and the replicas can turn their own off', () => {
     expect(loadConfig(env).RESYNC_ONCE).toBe(false)
     expect(loadConfig({ ...env, RESYNC_ONCE: 'true' }).RESYNC_ONCE).toBe(true)
