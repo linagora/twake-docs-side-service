@@ -75,8 +75,8 @@ export const createStack = (options: {
       }
       return result
     },
-    drive: (owner, sharingId) =>
-      call<SharedDrive>('GET', `/instances/${encodeURIComponent(owner)}/sharings/${encodeURIComponent(sharingId)}/drive`)
+    // The stack reads the domain of the path as it is: its port stays `:4660`, not `%3A4660`
+    drive: (owner, sharingId) => call<SharedDrive>('GET', `/instances/${owner}/sharings/${encodeURIComponent(sharingId)}/drive`)
   }
 }
 

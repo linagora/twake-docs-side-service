@@ -18,7 +18,11 @@ describe('the stack client', () => {
       mime: 'application/vnd.twake.docs',
       folder: 'Docs',
       batchSize: 2,
-      fetch: async (_url, init) => {
+      fetch: async (url, init) => {
+        if (String(url).endsWith('/drive')) {
+          expect(String(url)).toBe('http://stack:6060/instances/acme.example.net:4660/sharings/team/drive')
+          return json({ id: 'team', name: 'Équipe', rootIds: [], members: [] })
+        }
         const body = JSON.parse(String(init?.body)) as { instances: string[] }
         asked.push(body.instances)
         expect(new Headers(init?.headers).get('Authorization')).toBe(`Basic ${Buffer.from('admin:secret').toString('base64')}`)
@@ -35,6 +39,7 @@ describe('the stack client', () => {
     expect(asked).toEqual([['a', 'b'], ['gone']])
     expect(pointers.get('a')).toEqual([])
     expect(pointers.get('gone')).toBe(null)
+    expect((await stack.drive('acme.example.net:4660', 'team'))?.name).toBe('Équipe')
   })
 })
 
