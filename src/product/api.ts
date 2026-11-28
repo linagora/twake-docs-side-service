@@ -139,7 +139,7 @@ export const createDocsClient = (options: {
 
     async applyGesture(documentId, gesture) {
       try {
-        await call('POST', admin(`/documents/${documentId}/gestures/apply/`), { field: gesture.field, as_of: gesture.asOf, sub: gesture.sub, title: gesture.title })
+        await call('POST', admin(`/documents/${documentId}/gestures/apply/`), { field: gesture.field, as_of: gesture.asOf, sub: gesture.sub, title: gesture.title, left: gesture.left, arrived: gesture.arrived })
         return 'applied'
       } catch (err) {
         if (err instanceof DocsError) {

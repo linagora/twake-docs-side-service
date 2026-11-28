@@ -36,7 +36,7 @@ const setup = (batchSize = 200) => {
   }
   let n = 0
   const emit = async (type: string, payload: unknown, actor?: string) => {
-    const time = new Date(Date.now() + n).toISOString()
+    const time = new Date().toISOString()
     // The stack dates a gesture; a story that cares about the order gives its own date
     const data = type.startsWith('com.twake.drive.file.') ? { updated_at: time, ...(payload as object) } : payload
     const event: Incoming = { source: 'test', id: `e${n++}`, type, payload: data, actor, time }
@@ -244,7 +244,7 @@ describe('stories, without a database', () => {
     // bob trashes his pointer: it comes back (T3)
     const bobFile = t.stack.pointerOf(BOB, 'T')!
     bobFile.trashed = true
-    await t.emit(DRIVE.fileTrashed, { id: bobFile.fileId, instance: BOB, name: bobFile.name, metadata: { externalId: 'T', externalRole: 'reader' }, written_by: 'drive', actor: { sub: 'bob' }, updated_at: at(1) })
+    await t.emit(DRIVE.fileTrashed, { id: bobFile.fileId, instance: BOB, name: bobFile.name, metadata: { externalId: 'T', externalRole: 'reader' }, written_by: 'drive', actor: { sub: 'bob' } })
     expect(t.stack.pointerOf(BOB, 'T')!.trashed).toBe(false)
     expect(t.docs.docs.get('T')!.deleted).toBe(false)
     // alice trashes hers: the document goes to the trash of Docs (T1)
@@ -357,22 +357,36 @@ describe('stories, without a database', () => {
     expect(t.docs.docs.get('K3')!.title).toBe('Four')
   })
 
-  it('the gestures of one document go one at a time, those of two documents do not wait for each other', async () => {
-    for (const doc of ['L1', 'L2']) t.docs.addDoc(doc, doc, { accesses: { alice: 'owner' } })
-    const log: string[] = []
-    const apply = t.docs.applyGesture.bind(t.docs)
-    t.docs.applyGesture = async (id, g) => {
-      log.push(`start ${id}@${g.asOf}`)
-      await new Promise((resolve) => setTimeout(resolve, 5))
-      const result = await apply(id, g)
-      log.push(`end ${id}@${g.asOf}`)
-      return result
-    }
-    const trash = (doc: string, seconds: number) =>
-      t.emit(DRIVE.fileTrashed, { id: `file-${doc}`, instance: ALICE, name: `${doc}.docs-note`, metadata: { externalId: doc, externalRole: 'owner' }, written_by: 'drive', actor: { sub: 'alice' }, updated_at: at(seconds) })
-    await Promise.all([trash('L1', 1), trash('L1', 2), trash('L2', 1)])
-    expect(log.indexOf(`end L1@${at(1)}`)).toBeLessThan(log.indexOf(`start L1@${at(2)}`))
-    expect(log.indexOf('start L2@' + at(1))).toBeLessThan(log.indexOf(`end L1@${at(1)}`))
+  it('two replicas: a move into a drive and the move out, one on each, leave no grant, in either order', async () => {
+    const other = driveRoutes({ docs: t.docs, pointers: createPointers({ docs: t.docs, stack: t.stack, directory: t.directory, options, logger }), options, logger })
+    const move = (doc: string, extra: object, seconds: number) => ({
+      id: `file-${doc}`,
+      instance: ALICE,
+      name: `${doc}.docs-note`,
+      metadata: { externalId: doc, externalRole: 'owner' },
+      actor: { sub: 'alice' },
+      updated_at: at(seconds),
+      ...extra
+    })
+    const into = (doc: string) => move(doc, { instance: ACME, drive_id: 'team', drive_name: 'Équipe', from: { id: 'old', instance: ALICE, dir_id: 'docs', drive_id: '' } }, 1)
+    const out = (doc: string) => move(doc, { from: { id: `file-${doc}`, instance: ACME, dir_id: 'root', drive_id: 'team' } }, 2)
+    const deliver = (type: string, payload: object) => other[type]!({ source: 'test', id: 'r', type, payload, time: at(9) })
+    for (const doc of ['Y1', 'Y2']) t.docs.addDoc(doc, doc, { accesses: { alice: 'owner' } })
+    await Promise.all([t.emit(DRIVE.fileMoved, into('Y1')), deliver(DRIVE.fileMoved, out('Y1'))])
+    expect(t.docs.grantsById.size).toBe(0)
+    await Promise.all([deliver(DRIVE.fileMoved, out('Y2')), t.emit(DRIVE.fileMoved, into('Y2'))])
+    expect(t.docs.grantsById.size).toBe(0)
+  })
+
+  it('the commands born of a gesture carry its date as asOf', async () => {
+    t.docs.addDoc('X', 'X', { accesses: { alice: 'owner', bob: 'editor' } })
+    t.docs.addDoc('Z', 'Z', { accesses: { alice: 'owner', bob: 'reader' } })
+    // A refused move goes back, a refused trash is restored, a rename refused comes back, a copy is ensured
+    await t.emit(DRIVE.fileMoved, { id: 'x1', instance: ACME, name: 'X.docs-note', metadata: { externalId: 'X', externalRole: 'editor' }, drive_id: 'team', actor: { sub: 'bob' }, from: { id: 'old', instance: BOB, dir_id: 'bob-folder', drive_id: '' }, updated_at: at(1) })
+    await t.emit(DRIVE.fileTrashed, { id: 'x2', instance: BOB, name: 'X.docs-note', metadata: { externalId: 'X', externalRole: 'editor' }, actor: { sub: 'bob' }, updated_at: at(2) })
+    await t.emit(DRIVE.fileUpdated, { id: 'z1', instance: BOB, name: 'Mine.docs-note', metadata: { externalId: 'Z', externalRole: 'reader' }, actor: { sub: 'bob' }, updated_at: at(3) })
+    await t.emit(DRIVE.fileCopied, { id: 'c1', instance: ALICE, name: 'Z (copie).docs-note', metadata: { externalId: 'Z' }, actor: { sub: 'alice' }, updated_at: at(4) })
+    expect(t.stack.sent.map((it) => it.asOf)).toEqual([at(1), at(1), at(2), at(3), at(4)])
   })
 
   it('a gesture of the stack without a date takes the time of the event', async () => {

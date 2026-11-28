@@ -41,7 +41,8 @@ export interface Pointers {
    * removes the others.
    */
   reconcile(people: Who[], within?: string): Promise<void>
-  send(items: Command[]): Promise<void>
+  /** The commands of a gesture carry its date as `asOf`, the sending time otherwise */
+  send(items: Command[], asOf?: string): Promise<void>
 }
 
 export const createPointers = (deps: {
@@ -111,5 +112,5 @@ export const createPointers = (deps: {
     }
   }
 
-  return { reconcile, send: (items) => send(items) }
+  return { reconcile, send }
 }

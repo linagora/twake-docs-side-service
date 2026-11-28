@@ -94,6 +94,9 @@ export interface Gesture {
   /** Absent for a move on an instance without an owner */
   sub?: string
   title?: string
+  /** Move: the sharing id of the drive left, and the drive arrived in */
+  left?: string
+  arrived?: { source_id: string; owner_instance: string; name: string }
 }
 
 export type GestureResult = 'applied' | 'stale' | 'forbidden' | 'gone'

@@ -307,6 +307,17 @@ export class FakeDocs implements Docs {
     if (g.field === 'trash' && role !== 'owner') return 'forbidden'
     if (g.field === 'restore' && !role) return 'forbidden'
     if (g.field === 'title' && (!role || RANK[role] < RANK.editor)) return 'forbidden'
+    if (g.field === 'move' && g.sub && role !== 'owner' && role !== 'administrator') return 'forbidden'
+    if (g.field === 'move') {
+      // No await from the date check to the date kept: one transaction
+      for (const grant of [...this.grantsById.values()]) {
+        if (grant.document_id === documentId && g.left && grant.source_kind === 'shared_drive' && grant.source_id === g.left) this.grantsById.delete(grant.id)
+      }
+      if (g.arrived && ![...this.grantsById.values()].some((x) => x.document_id === documentId && x.source_id === g.arrived!.source_id)) {
+        this.addGrant(documentId, { source_kind: 'shared_drive', source_id: g.arrived.source_id, owner_instance: g.arrived.owner_instance, name: g.arrived.name, role: 'editor' })
+      }
+      this.recompute(documentId)
+    }
     if (g.field === 'trash') doc.deleted = true
     if (g.field === 'restore') doc.deleted = false
     if (g.field === 'title') doc.title = g.title ?? doc.title
