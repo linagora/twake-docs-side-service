@@ -42,7 +42,16 @@ export const createDocsClient = (options: {
     })
     if (!response.ok) {
       const text = await response.text().catch(() => '')
-      throw new DocsError(response.status, `${method} ${path}: ${response.status} ${text}`)
+      let reason: string | undefined
+      let json = false
+      try {
+        const body: unknown = JSON.parse(text)
+        json = true
+        if (body && typeof body === 'object' && 'reason' in body && typeof body.reason === 'string') reason = body.reason
+      } catch {
+        // not JSON: no reason
+      }
+      throw new DocsError(response.status, `${method} ${path}: ${response.status} ${text}`, reason, json)
     }
     if (response.status === 204) return undefined as T
     return (await response.json()) as T
@@ -127,36 +136,28 @@ export const createDocsClient = (options: {
       const d = await call<ApiDocument>('GET', api(`/documents/${id}/`), undefined, sub)
       return { id: d.id, title: d.title ?? '', userRole: d.user_role, deleted: d.deleted_at !== null }
     },
-    async updateTitle(sub, id, title) {
-      await call('PATCH', api(`/documents/${id}/`), { title }, sub)
-    },
-    async trash(sub, id) {
-      await call('DELETE', api(`/documents/${id}/`), undefined, sub)
-    },
-    async restore(sub, id) {
-      await call('POST', api(`/documents/${id}/restore/`), undefined, sub)
-    },
-    duplicate: (sub, id) => call('POST', api(`/documents/${id}/duplicate/`), { with_accesses: false }, sub),
 
-    async gesture(documentId, field, asOf, record = false) {
+    async applyGesture(documentId, gesture) {
       try {
-        await call('POST', admin(`/documents/${documentId}/gestures/`), { field, as_of: asOf, ...(record ? { record } : {}) })
-        return true
+        await call('POST', admin(`/documents/${documentId}/gestures/apply/`), { field: gesture.field, as_of: gesture.asOf, sub: gesture.sub, title: gesture.title })
+        return 'applied'
       } catch (err) {
-        if (err instanceof DocsError && (err.status === 409 || err.status === 404)) return false
+        if (err instanceof DocsError) {
+          if (err.status === 409) return 'stale'
+          if (err.status === 403) return 'forbidden'
+          // A 404 without a reason is a route Docs does not have yet: an error, the message is delivered again
+          if (err.status === 404 && err.reason) return 'gone'
+        }
         throw err
       }
     },
-    async copyOf(key) {
+    async copy(documentId, copy) {
       try {
-        return await call<{ id: string }>('POST', admin('/copies/'), { key })
+        return await call<{ id: string; created: boolean }>('POST', admin(`/documents/${documentId}/copies/`), copy)
       } catch (err) {
-        if (err instanceof DocsError && err.status === 404) return null
+        if (err instanceof DocsError && err.status === 404 && err.reason) return null
         throw err
       }
-    },
-    async recordCopy(documentId, key) {
-      await call('POST', admin(`/documents/${documentId}/gestures/`), { field: 'copied_from', key, record: true })
     }
   }
 }

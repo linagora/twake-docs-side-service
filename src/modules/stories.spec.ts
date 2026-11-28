@@ -5,6 +5,7 @@ import type { Incoming } from '../events/envelope.ts'
 import type { Handler } from '../events/router.ts'
 import { DOCS, DRIVE, PLATFORM } from '../events/topology.ts'
 import { FakeDocs } from '../product/fake.ts'
+import { DocsError } from '../product/port.ts'
 import { batches, FakeStack } from '../stack/commands.ts'
 import { docsRoutes } from './docs-events.ts'
 import { driveRoutes } from './drive-events.ts'
@@ -40,6 +41,7 @@ const setup = (batchSize = 200) => {
     const data = type.startsWith('com.twake.drive.file.') ? { updated_at: time, ...(payload as object) } : payload
     const event: Incoming = { source: 'test', id: `e${n++}`, type, payload: data, actor, time }
     await routes[type]!(event)
+    return time
   }
   /** What the stack answers to the describe commands published since the last answer */
   const answer = async () => {
@@ -260,7 +262,8 @@ describe('stories, without a database', () => {
     expect(t.stack.pointerOf(ALICE, 'T')!.trashed).toBe(false)
     expect(t.stack.names(BOB)).toEqual(['T.docs-note'])
     await t.emit(DRIVE.fileRestored, { id: aliceFile.fileId, instance: ALICE, name: aliceFile.name, metadata: { externalId: 'T' }, written_by: 'docs-side-service', actor: { sub: 'alice' } })
-    // The same trash gesture delivered again: Docs kept its date, nothing happens
+    // The restore in Docs dated the trash; the same trash gesture delivered again is older: nothing happens
+    t.docs.gestures.set('T', { trash: at(3) })
     await t.emit(DRIVE.fileTrashed, trash)
     expect(t.docs.docs.get('T')!.deleted).toBe(false)
   })
@@ -334,7 +337,49 @@ describe('stories, without a database', () => {
     await t.emit(DRIVE.fileCopied, event)
     expect(copies()).toHaveLength(1)
     expect(t.stack.sent.at(-1)).toMatchObject({ op: 'ensure', fileId: 'copy-file', externalId: copies()[0] })
-    expect(t.docs.calls.filter((c) => c.startsWith('duplicate:'))).toHaveLength(1)
+    expect(t.docs.copies.size).toBe(1)
+  })
+
+  it('two gestures delivered at once, in either order, end with the later one', async () => {
+    for (const doc of ['K1', 'K2', 'K3']) t.docs.addDoc(doc, 'Zero', { accesses: { alice: 'owner' } })
+    const gesture = (type: string, doc: string, seconds: number, name = `${doc}.docs-note`) =>
+      t.emit(type, { id: `file-${doc}`, instance: ALICE, name, metadata: { externalId: doc, externalRole: 'owner' }, written_by: 'drive', actor: { sub: 'alice' }, updated_at: at(seconds) })
+    // A trash, then the undo two seconds later
+    await Promise.all([gesture(DRIVE.fileTrashed, 'K1', 0), gesture(DRIVE.fileRestored, 'K1', 2)])
+    expect(t.docs.docs.get('K1')!.deleted).toBe(false)
+    await Promise.all([gesture(DRIVE.fileRestored, 'K2', 2), gesture(DRIVE.fileTrashed, 'K2', 0)])
+    expect(t.docs.docs.get('K2')!.deleted).toBe(false)
+    // Two renames
+    await Promise.all([gesture(DRIVE.fileUpdated, 'K3', 1, 'One.docs-note'), gesture(DRIVE.fileUpdated, 'K3', 2, 'Two.docs-note')])
+    expect(t.docs.docs.get('K3')!.title).toBe('Two')
+    t.docs.docs.get('K3')!.title = 'Zero'
+    await Promise.all([gesture(DRIVE.fileUpdated, 'K3', 4, 'Four.docs-note'), gesture(DRIVE.fileUpdated, 'K3', 3, 'Three.docs-note')])
+    expect(t.docs.docs.get('K3')!.title).toBe('Four')
+  })
+
+  it('the gestures of one document go one at a time, those of two documents do not wait for each other', async () => {
+    for (const doc of ['L1', 'L2']) t.docs.addDoc(doc, doc, { accesses: { alice: 'owner' } })
+    const log: string[] = []
+    const apply = t.docs.applyGesture.bind(t.docs)
+    t.docs.applyGesture = async (id, g) => {
+      log.push(`start ${id}@${g.asOf}`)
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      const result = await apply(id, g)
+      log.push(`end ${id}@${g.asOf}`)
+      return result
+    }
+    const trash = (doc: string, seconds: number) =>
+      t.emit(DRIVE.fileTrashed, { id: `file-${doc}`, instance: ALICE, name: `${doc}.docs-note`, metadata: { externalId: doc, externalRole: 'owner' }, written_by: 'drive', actor: { sub: 'alice' }, updated_at: at(seconds) })
+    await Promise.all([trash('L1', 1), trash('L1', 2), trash('L2', 1)])
+    expect(log.indexOf(`end L1@${at(1)}`)).toBeLessThan(log.indexOf(`start L1@${at(2)}`))
+    expect(log.indexOf('start L2@' + at(1))).toBeLessThan(log.indexOf(`end L1@${at(1)}`))
+  })
+
+  it('a gesture of the stack without a date takes the time of the event', async () => {
+    t.docs.addDoc('N', 'N', { accesses: { alice: 'owner' } })
+    const time = await t.emit(DRIVE.fileTrashed, { id: 'file-N', instance: ALICE, name: 'N.docs-note', metadata: { externalId: 'N', externalRole: 'owner' }, written_by: 'drive', actor: { sub: 'alice' }, updated_at: undefined })
+    expect(t.docs.docs.get('N')!.deleted).toBe(true)
+    expect(t.docs.gestures.get('N')?.trash).toBe(time)
   })
 
   it('S*: a move delivered after a newer one changes nothing', async () => {
@@ -428,6 +473,16 @@ describe('batches and the resynchronisation', () => {
     expect(t.stack.pointerOf(ALICE, 'B')!.trashed).toBe(true)
     expect(t.stack.pointerOf(ALICE, 'C')).toBe(null)
     expect(t.stack.pointerOf(BOB, 'C')).toBe(null)
+  })
+
+  it('an access to a document that is gone is acknowledged, a missing route is an error', async () => {
+    const t = setup()
+    await expect(t.emit(DOCS.accessCreated, access('gone', 'bob'))).resolves.toBeDefined()
+    expect(t.stack.sent).toEqual([])
+    t.docs.entryPoints = async () => {
+      throw new DocsError(404, 'Not Found', undefined, false)
+    }
+    await expect(t.emit(DOCS.accessCreated, access('gone', 'bob'))).rejects.toMatchObject({ status: 404 })
   })
 
   it('a sync is cut at the batch size and at 5 000 wanted entries', () => {

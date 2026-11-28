@@ -5,7 +5,11 @@ export type Role = 'reader' | 'commenter' | 'editor' | 'administrator' | 'owner'
 export class DocsError extends Error {
   constructor(
     public readonly status: number,
-    message: string
+    message: string,
+    /** The `reason` of a JSON body: a 404 without one is a missing route, not a missing document */
+    public readonly reason?: string,
+    /** The body was JSON: a 404 with one is Docs answering, without one a route it does not have */
+    public readonly json = false
   ) {
     super(message)
     this.name = 'DocsError'
@@ -84,7 +88,15 @@ export interface DocSummary {
   deleted: boolean
 }
 
-export type GestureField = 'title' | 'trash' | 'move'
+export interface Gesture {
+  field: 'trash' | 'restore' | 'title' | 'move'
+  asOf: string
+  /** Absent for a move on an instance without an owner */
+  sub?: string
+  title?: string
+}
+
+export type GestureResult = 'applied' | 'stale' | 'forbidden' | 'gone'
 
 export interface Docs {
   /** Admin: the entry points of up to 200 people named by sub or e-mail, keyed as asked, within the tree of a document if given */
@@ -107,20 +119,14 @@ export interface Docs {
 
   /** On behalf of a person */
   getDocument(sub: string, id: string): Promise<DocSummary>
-  updateTitle(sub: string, id: string, title: string): Promise<void>
-  trash(sub: string, id: string): Promise<void>
-  restore(sub: string, id: string): Promise<void>
-  duplicate(sub: string, id: string): Promise<{ id: string }>
 
   /**
-   * Admin: the guard of Docs on the gestures made in Drive. Without `record`
-   * it only asks; with it, the date kept becomes `asOf`, after a gesture that
-   * succeeded. False when the gesture is not newer than the date kept, or the
-   * document is gone.
+   * Admin: a gesture made in Drive, done by Docs on behalf of a person and
+   * dated, in one transaction. `stale` when `asOf` is older than the date kept
+   * (the same date is a replay), `forbidden` when the person may not (the date
+   * is not kept), `gone` when the document or the person is unknown.
    */
-  gesture(documentId: string, field: GestureField, asOf: string, record?: boolean): Promise<boolean>
-  /** Admin: the copy made for a file copied in Drive, key `instance:fileId`, or null */
-  copyOf(key: string): Promise<{ id: string } | null>
-  /** Admin: remember that the document is the copy of that key */
-  recordCopy(documentId: string, key: string): Promise<void>
+  applyGesture(documentId: string, gesture: Gesture): Promise<GestureResult>
+  /** Admin: the copy of a document for a file copied in Drive, key `instance:fileId`: made once, found again by its key. Null when the document is gone */
+  copy(documentId: string, copy: { key: string; sub: string; title: string }): Promise<{ id: string; created: boolean } | null>
 }

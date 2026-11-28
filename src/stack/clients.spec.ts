@@ -43,34 +43,36 @@ describe('the Docs client', () => {
     expect((await docs.document('doc-1')).grants[0]?.document_id).toBe('doc-1')
   })
 
-  it('asks the guard of the gestures, and finds a copy by its key', async () => {
+  it('applies a gesture in one call, and tells a missing document from a missing route', async () => {
     const calls: { url: string; body: unknown }[] = []
     const docs = createDocsClient({
       baseUrl: 'http://docs',
       token: 't',
       fetch: async (url, init) => {
-        const body = JSON.parse(String(init?.body)) as { field?: string; as_of?: string; key?: string }
+        const body = JSON.parse(String(init?.body)) as { as_of?: string; key?: string }
         calls.push({ url: String(url), body })
-        if (String(url).endsWith('/copies/')) return body.key === 'known' ? json({ id: 'copy-1' }) : json({}, 404)
-        if (String(url).includes('/documents/gone/')) return json({}, 404)
-        return body.as_of === 'old' ? json({}, 409) : json({ applied: true })
+        const u = String(url)
+        if (u.includes('/documents/gone/')) return json({ applied: false, reason: 'no_document' }, 404)
+        if (u.includes('/documents/noroute/')) return new Response('<html>Not found</html>', { status: 404 })
+        if (u.endsWith('/copies/')) return body.key === 'known' ? json({ id: 'copy-1', created: false }) : json({ id: 'copy-2', created: true }, 201)
+        if (body.as_of === 'old') return json({ applied: false }, 409)
+        if (body.as_of === 'denied') return json({ applied: false, reason: 'forbidden' }, 403)
+        return json({ applied: true })
       }
     })
-    expect(await docs.gesture('doc-1', 'trash', 'new')).toBe(true)
-    expect(await docs.gesture('doc-1', 'trash', 'new', true)).toBe(true)
-    expect(await docs.gesture('doc-1', 'trash', 'old')).toBe(false)
-    expect(await docs.gesture('gone', 'title', 'new')).toBe(false)
-    expect(calls.map((c) => c.body)).toEqual([
-      { field: 'trash', as_of: 'new' },
-      { field: 'trash', as_of: 'new', record: true },
-      { field: 'trash', as_of: 'old' },
-      { field: 'title', as_of: 'new' }
-    ])
-    expect(calls[0]?.url).toBe('http://docs/twake/documents/doc-1/gestures/')
-    expect(await docs.copyOf('known')).toEqual({ id: 'copy-1' })
-    expect(await docs.copyOf('unknown')).toBe(null)
-    await docs.recordCopy('copy-1', 'known')
-    expect(calls.at(-1)).toEqual({ url: 'http://docs/twake/documents/copy-1/gestures/', body: { field: 'copied_from', key: 'known', record: true } })
+    expect(await docs.applyGesture('doc-1', { field: 'title', asOf: 'new', sub: 'alice', title: 'T' })).toBe('applied')
+    expect(await docs.applyGesture('doc-1', { field: 'trash', asOf: 'old', sub: 'alice' })).toBe('stale')
+    expect(await docs.applyGesture('doc-1', { field: 'trash', asOf: 'denied', sub: 'alice' })).toBe('forbidden')
+    expect(await docs.applyGesture('gone', { field: 'trash', asOf: 'new', sub: 'alice' })).toBe('gone')
+    await expect(docs.applyGesture('noroute', { field: 'trash', asOf: 'new', sub: 'alice' })).rejects.toMatchObject({ status: 404 })
+    const detail = createDocsClient({ baseUrl: 'http://docs', token: 't', fetch: async () => json({ detail: 'No Document matches the given query.' }, 404) })
+    await expect(detail.entryPoints(['alice'], 'gone')).rejects.toMatchObject({ status: 404, json: true })
+    expect(calls[0]).toEqual({ url: 'http://docs/twake/documents/doc-1/gestures/apply/', body: { field: 'title', as_of: 'new', sub: 'alice', title: 'T' } })
+    expect(await docs.copy('doc-1', { key: 'known', sub: 'alice', title: 'T' })).toEqual({ id: 'copy-1', created: false })
+    expect(await docs.copy('doc-1', { key: 'new', sub: 'alice', title: 'T' })).toEqual({ id: 'copy-2', created: true })
+    expect(await docs.copy('gone', { key: 'k', sub: 'alice', title: 'T' })).toBe(null)
+    await expect(docs.copy('noroute', { key: 'k', sub: 'alice', title: 'T' })).rejects.toMatchObject({ status: 404 })
+    expect(calls.find((c) => c.url.endsWith('/copies/'))?.url).toBe('http://docs/twake/documents/doc-1/copies/')
   })
 })
 

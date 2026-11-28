@@ -1,4 +1,4 @@
-import type { Docs, DocumentInfo, EntryPoints, Grant, GestureField, Member, MembersReport, Person, Role } from './port.ts'
+import type { Docs, DocumentInfo, EntryPoints, Gesture, GestureResult, Grant, Member, MembersReport, Person, Role } from './port.ts'
 import { DocsError } from './port.ts'
 
 interface FakeAccess {
@@ -34,7 +34,7 @@ export class FakeDocs implements Docs {
   docs = new Map<string, FakeDoc>()
   people = new Map<string, { email: string; workplace_fqdn: string | null; language?: string; settingsAt?: string }>()
   grantsById = new Map<string, FakeGrant>()
-  gestures = new Map<string, Partial<Record<GestureField, string>>>()
+  gestures = new Map<string, Partial<Record<'trash' | 'title' | 'move', string>>>()
   copies = new Map<string, string>()
   calls: string[] = []
   private next = 1
@@ -120,6 +120,7 @@ export class FakeDocs implements Docs {
 
   async entryPoints(people: string[], within?: string) {
     this.calls.push(`entryPoints:${people.join(',')}${within ? `@${within}` : ''}`)
+    if (within && !this.docs.has(within)) throw new DocsError(404, 'No Document matches the given query.', undefined, true)
     const results: Record<string, EntryPoints> = {}
     // As the twake app answers: the document asked and the pages under it, not its whole tree
     const tree = within && this.docs.has(within) ? new Set(this.tree(within)) : null
@@ -295,52 +296,33 @@ export class FakeDocs implements Docs {
     return { id, title: doc.title, userRole: role, deleted: this.isDeleted(id) }
   }
 
-  async updateTitle(sub: string, id: string, title: string) {
-    this.calls.push(`title:${sub}:${id}:${title}`)
-    const doc = await this.getDocument(sub, id)
-    if (!doc.userRole || RANK[doc.userRole] < RANK.editor) throw new DocsError(403, 'forbidden')
-    this.docs.get(id)!.title = title
+  async applyGesture(documentId: string, g: Gesture): Promise<GestureResult> {
+    this.calls.push(`gesture:${g.field}:${documentId}`)
+    const doc = this.docs.get(documentId)
+    if (!doc || (g.sub && !this.people.has(g.sub))) return 'gone'
+    const kept = g.field === 'restore' ? 'trash' : g.field
+    const date = this.gestures.get(documentId)?.[kept]
+    if (date && g.asOf < date) return 'stale'
+    const role = g.sub ? this.roleOf(documentId, g.sub) : null
+    if (g.field === 'trash' && role !== 'owner') return 'forbidden'
+    if (g.field === 'restore' && !role) return 'forbidden'
+    if (g.field === 'title' && (!role || RANK[role] < RANK.editor)) return 'forbidden'
+    if (g.field === 'trash') doc.deleted = true
+    if (g.field === 'restore') doc.deleted = false
+    if (g.field === 'title') doc.title = g.title ?? doc.title
+    this.gestures.set(documentId, { ...this.gestures.get(documentId), [kept]: g.asOf })
+    return 'applied'
   }
 
-  async trash(sub: string, id: string) {
-    this.calls.push(`trash:${sub}:${id}`)
-    const doc = await this.getDocument(sub, id)
-    if (doc.userRole !== 'owner') throw new DocsError(403, 'forbidden')
-    this.docs.get(id)!.deleted = true
-  }
-
-  async restore(sub: string, id: string) {
-    this.calls.push(`restore:${sub}:${id}`)
-    this.requireUser(sub)
-    const doc = this.docs.get(id)
-    if (!doc) throw new DocsError(404, 'not found')
-    doc.deleted = false
-  }
-
-  async duplicate(sub: string, id: string) {
-    this.calls.push(`duplicate:${sub}:${id}`)
-    const doc = await this.getDocument(sub, id)
-    const copy = `${id}-copy${this.next++}`
-    this.addDoc(copy, `${doc.title} (copie)`, { accesses: { [sub]: 'owner' } })
-    return { id: copy }
-  }
-
-  async gesture(documentId: string, field: GestureField, asOf: string, record = false) {
-    this.calls.push(`gesture:${field}:${documentId}:${record ? 'record' : 'check'}`)
-    if (!this.docs.has(documentId)) return false
-    const kept = this.gestures.get(documentId)?.[field]
-    if (kept && asOf <= kept) return false
-    if (record) this.gestures.set(documentId, { ...this.gestures.get(documentId), [field]: asOf })
-    return true
-  }
-
-  async copyOf(key: string) {
-    const id = this.copies.get(key)
-    return id ? { id } : null
-  }
-
-  async recordCopy(documentId: string, key: string) {
-    this.calls.push(`recordCopy:${documentId}:${key}`)
-    this.copies.set(key, documentId)
+  async copy(documentId: string, copy: { key: string; sub: string; title: string }) {
+    this.calls.push(`copy:${documentId}`)
+    if (!this.docs.has(documentId)) return null
+    const known = this.copies.get(copy.key)
+    if (known) return { id: known, created: false }
+    await this.getDocument(copy.sub, documentId)
+    const id = `${documentId}-copy${this.next++}`
+    this.addDoc(id, copy.title, { accesses: { [copy.sub]: 'owner' } })
+    this.copies.set(copy.key, id)
+    return { id, created: true }
   }
 }

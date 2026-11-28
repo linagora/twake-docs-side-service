@@ -18,14 +18,16 @@ const file = z.object({
   actor: z.object({ sub: z.string().min(1), email: z.string().optional() }).optional(),
   drive_id: z.string().optional(),
   drive_name: z.string().optional(),
-  updated_at: z.string().min(1),
+  updated_at: z.string().min(1).optional(),
   from: z
     .object({ id: z.string(), instance: z.string(), dir_id: z.string().optional(), drive_id: z.string().optional() })
     .optional()
 })
-type FileEvent = z.infer<typeof file>
+type FileData = z.infer<typeof file>
+/** With the date of the gesture: the stack's, else the time of the event, else now */
+type FileEvent = FileData & { updated_at: string }
 
-const meta = (f: FileEvent, key: string): string | null => {
+const meta = (f: FileData, key: string): string | null => {
   const v = f.metadata?.[key]
   return typeof v === 'string' && v ? v : null
 }
@@ -45,7 +47,7 @@ export const driveRoutes = (deps: {
 }): Record<string, Handler> => {
   const { docs, pointers, options, logger } = deps
 
-  const own = (f: FileEvent) => f.written_by === options.app
+  const own = (f: FileData) => f.written_by === options.app
 
   const roleOf = async (sub: string, docId: string) => {
     try {
@@ -56,11 +58,29 @@ export const driveRoutes = (deps: {
     }
   }
 
+  // The gestures on one document go one at a time, so a move cannot be overtaken between its date and its effects.
+  // Limit: one process; with several replicas the date taken first in Docs is the only guard.
+  const locks = new Map<string, Promise<void>>()
+  const serial = async (id: string, run: () => Promise<void>) => {
+    const previous = locks.get(id) ?? Promise.resolve()
+    let release!: () => void
+    const tail = previous.then(() => new Promise<void>((resolve) => (release = resolve)))
+    locks.set(id, tail)
+    await previous
+    try {
+      await run()
+    } finally {
+      release()
+      if (locks.get(id) === tail) locks.delete(id)
+    }
+  }
+
   const withPointer = (handler: (f: FileEvent, externalId: string) => Promise<void>): Handler => async (event) => {
-    const f = parse(file, event)
+    const parsed = parse(file, event)
+    const f: FileEvent = { ...parsed, updated_at: parsed.updated_at ?? event.time ?? new Date().toISOString() }
     const externalId = meta(f, 'externalId')
     if (!externalId || own(f)) return
-    await handler(f, externalId)
+    await serial(externalId, () => handler(f, externalId))
   }
 
   return {
@@ -81,14 +101,11 @@ export const driveRoutes = (deps: {
     // A copy in Drive is a new document, owned by the one who copies (M5, M6)
     [DRIVE.fileCopied]: withPointer(async (f, externalId) => {
       if (!f.actor) return
-      const key = `${f.instance}:${f.id}`
-      let copy = await docs.copyOf(key)
-      if (!copy) {
-        copy = await docs.duplicate(f.actor.sub, externalId)
-        await docs.recordCopy(copy.id, key)
-        await docs.updateTitle(f.actor.sub, copy.id, titleOf(f.name, options.suffix))
-      }
-      await pointers.send([{ op: 'ensure', instance: f.instance, externalId: copy.id, fileId: f.id, name: pointerName(titleOf(f.name, options.suffix), options.suffix), role: 'owner' }])
+      const title = titleOf(f.name, options.suffix)
+      // Made once per file copied: Docs finds the copy again by its key
+      const copy = await docs.copy(externalId, { key: `${f.instance}:${f.id}`, sub: f.actor.sub, title })
+      if (!copy) return
+      await pointers.send([{ op: 'ensure', instance: f.instance, externalId: copy.id, fileId: f.id, name: pointerName(title, options.suffix), role: 'owner' }])
     }),
     // Renamed in Drive: the title of Docs follows when the person may edit (R2), else the name comes back (R3)
     [DRIVE.fileUpdated]: withPointer(async (f, externalId) => {
@@ -97,15 +114,9 @@ export const driveRoutes = (deps: {
         throw err
       })
       if (!info || titleOf(f.name, options.suffix).replace(/ \(\d+\)$/, '') === info.title) return
-      if (!(await docs.gesture(externalId, 'title', f.updated_at))) return
       if (f.actor) {
-        try {
-          await docs.updateTitle(f.actor.sub, externalId, titleOf(f.name, options.suffix))
-          await docs.gesture(externalId, 'title', f.updated_at, true)
-          return // document.updated renames every pointer
-        } catch (err) {
-          if (!(err instanceof DocsError)) throw err
-        }
+        const done = await docs.applyGesture(externalId, { field: 'title', asOf: f.updated_at, sub: f.actor.sub, title: titleOf(f.name, options.suffix) })
+        if (done !== 'forbidden') return // document.updated renames every pointer
       }
       await pointers.send([{ op: 'ensure', instance: f.instance, externalId, fileId: f.id, name: pointerName(info.title, options.suffix), role: meta(f, 'externalRole') ?? undefined, onlyIfExists: true }])
     }),
@@ -115,17 +126,17 @@ export const driveRoutes = (deps: {
       const left = from.drive_id || null
       const arrived = f.drive_id || null
       if (left === arrived) return // within a drive or a Drive: nothing changes in Docs (S15)
-      // A move older than the last one applied changes nothing, the way back of a refused one included
-      if (!(await docs.gesture(externalId, 'move', f.updated_at))) return
+      // The date is taken before any effect: a move older than the last one applied changes nothing, the way back of a refused one included
+      const taken = await docs.applyGesture(externalId, { field: 'move', asOf: f.updated_at, sub: f.actor?.sub })
+      if (taken === 'stale' || taken === 'gone') return
       const role = meta(f, 'externalRole') ?? undefined
       // Only an owner or an administrator takes a document in or out of a shared drive (S11, S14);
       // between two drives of an organization nobody's role is known: Drive checked both
-      if (f.actor && !MAY_MOVE_ACROSS_DRIVES.has((await roleOf(f.actor.sub, externalId)) ?? '')) {
+      if (taken === 'forbidden' || (f.actor && !MAY_MOVE_ACROSS_DRIVES.has((await roleOf(f.actor.sub, externalId)) ?? ''))) {
         logger.info({ externalId, instance: f.instance }, 'move refused: the pointer goes back')
         const back = { op: 'ensure' as const, instance: from.instance, externalId, name: f.name, role, dirId: from.dir_id }
         if (from.instance === f.instance) await pointers.send([{ ...back, fileId: f.id }])
         else await pointers.send([{ op: 'remove', instance: f.instance, externalId, fileId: f.id }, back])
-        await docs.gesture(externalId, 'move', f.updated_at, true)
         return
       }
       if (from.instance !== f.instance) {
@@ -140,32 +151,18 @@ export const driveRoutes = (deps: {
       }
       if (arrived) await grantDrive(externalId, f.instance, arrived, f.drive_name)
       else if (f.actor) await pointers.reconcile([{ sub: f.actor.sub, instance: f.instance }], externalId)
-      await docs.gesture(externalId, 'move', f.updated_at, true)
     }),
     // Only the owner trashes a document (T1); anyone else gets the pointer back (T3, T7)
     [DRIVE.fileTrashed]: withPointer(async (f, externalId) => {
       const restore = () => pointers.send([{ op: 'restore', instance: f.instance, externalId, fileId: f.id }])
       if (!f.actor || meta(f, 'externalRole') !== 'owner') return restore()
-      if (!(await docs.gesture(externalId, 'trash', f.updated_at))) return
-      try {
-        await docs.trash(f.actor.sub, externalId)
-        await docs.gesture(externalId, 'trash', f.updated_at, true)
-      } catch (err) {
-        if (!(err instanceof DocsError)) throw err
-        await restore()
-      }
+      const done = await docs.applyGesture(externalId, { field: 'trash', asOf: f.updated_at, sub: f.actor.sub })
+      if (done === 'forbidden') await restore()
     }),
     [DRIVE.fileRestored]: withPointer(async (f, externalId) => {
-      if (!f.actor || !(await docs.gesture(externalId, 'trash', f.updated_at))) return
-      try {
-        const doc = await docs.getDocument(f.actor.sub, externalId)
-        if (doc.deleted) await docs.restore(f.actor.sub, externalId)
-        // Recorded even when the document is not in the trash: the trash this restore follows may still come
-        await docs.gesture(externalId, 'trash', f.updated_at, true)
-      } catch (err) {
-        if (!(err instanceof DocsError)) throw err
-        logger.warn({ externalId, status: err.status }, 'Docs refused the restore')
-      }
+      if (!f.actor) return
+      const done = await docs.applyGesture(externalId, { field: 'restore', asOf: f.updated_at, sub: f.actor.sub })
+      if (done === 'forbidden') logger.warn({ externalId }, 'Docs refused the restore')
     }),
     // Nothing is kept: a destroyed pointer is simply gone
     [DRIVE.fileDestroyed]: async () => {}

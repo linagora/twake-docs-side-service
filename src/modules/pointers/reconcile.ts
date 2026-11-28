@@ -1,6 +1,7 @@
 import type { Logger } from 'pino'
 import type { Directory } from '../../directory/directory.ts'
 import type { Docs } from '../../product/port.ts'
+import { DocsError } from '../../product/port.ts'
 import { chunk } from '../../stack/commands.ts'
 import type { PointerItem, Stack, StackItem, SyncItem, WantedPointer } from '../../stack/port.ts'
 
@@ -66,7 +67,17 @@ export const createPointers = (deps: {
     for (const group of chunk([...byKey.entries()], options.batchSize)) {
       // Everything sent is what was read from here on
       const asOf = new Date().toISOString()
-      const results = await docs.entryPoints(group.map(([key]) => key), within)
+      let results: Awaited<ReturnType<Docs['entryPoints']>>
+      try {
+        results = await docs.entryPoints(group.map(([key]) => key), within)
+      } catch (err) {
+        // The document is gone: nothing to do under it, the pointers left go with the sync of the person or the night
+        if (within && err instanceof DocsError && err.status === 404 && err.json) {
+          logger.debug({ within }, 'the document is gone: nothing to bring in step under it')
+          return
+        }
+        throw err
+      }
 
       const items: Command[] = []
       for (const [key, who] of group) {
