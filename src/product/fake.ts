@@ -111,7 +111,8 @@ export class FakeDocs implements Docs {
   async entryPoints(people: string[], within?: string) {
     this.calls.push(`entryPoints:${people.join(',')}${within ? `@${within}` : ''}`)
     const results: Record<string, EntryPoints> = {}
-    const tree = within && this.docs.has(within) ? new Set(this.tree(this.rootOf(within))) : null
+    // As the twake app answers: the document asked and the pages under it, not its whole tree
+    const tree = within && this.docs.has(within) ? new Set(this.tree(within)) : null
     for (const key of people) {
       const sub = this.subOf(key)
       if (!sub) continue
@@ -141,7 +142,7 @@ export class FakeDocs implements Docs {
     for (const d of this.chain(id)) for (const [sub, a] of d.accesses) accessors.set(sub, { ...this.person(sub), managed: a.managed })
     const owners = [...accessors.keys()].filter((sub) => this.roleOf(id, sub) === 'owner').map((sub) => this.person(sub))
     const treeAccessors = new Map<string, Person>()
-    for (const tid of this.tree(this.rootOf(id))) for (const sub of this.docs.get(tid)!.accesses.keys()) treeAccessors.set(sub, this.person(sub))
+    for (const tid of this.tree(id)) for (const sub of this.docs.get(tid)!.accesses.keys()) treeAccessors.set(sub, this.person(sub))
     // As the twake app answers: the owners apart, never in the lists of people
     const notOwner = (p: Person) => !owners.some((o) => o.sub === p.sub)
     return {
