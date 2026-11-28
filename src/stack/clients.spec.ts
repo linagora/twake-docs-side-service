@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { createDirectory } from '../directory/directory.ts'
+import { createDocsClient } from '../product/api.ts'
 import { createStack } from './commands.ts'
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
@@ -34,6 +35,22 @@ describe('the stack client', () => {
     expect(asked).toEqual([['a', 'b'], ['gone']])
     expect(pointers.get('a')).toEqual([])
     expect(pointers.get('gone')).toBe(null)
+  })
+})
+
+describe('the Docs client', () => {
+  it('reads the document of a grant as the admin routes name it', async () => {
+    const grant = { id: 'g1', document: 'doc-1', source_kind: 'group', source_id: 's', organization_id: 'acme', external_id: 'x', owner_instance: null, role: 'reader' }
+    const docs = createDocsClient({
+      baseUrl: 'http://docs',
+      token: 't',
+      fetch: async (url) =>
+        String(url).includes('/twake/grants/')
+          ? json({ results: [grant], next: null })
+          : json({ id: 'doc-1', title: 'T', parent_id: null, root_id: 'doc-1', deleted: false, owners: [], accessors: [], tree_accessors: [], grants: [grant] })
+    })
+    expect((await docs.grants({ kind: 'group', id: 's' }))[0]?.document_id).toBe('doc-1')
+    expect((await docs.document('doc-1')).grants[0]?.document_id).toBe('doc-1')
   })
 })
 

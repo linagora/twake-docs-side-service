@@ -13,6 +13,9 @@ interface Page<T> {
   next: string | null
 }
 
+/** The admin routes name the document of a grant `document`, the events `document_id`. */
+const toGrant = (g: Grant & { document?: string }): Grant => ({ ...g, document_id: g.document_id ?? g.document ?? '' })
+
 /** The Docs backend, through the admin routes of its twake app and its API on behalf of a person. */
 export const createDocsClient = (options: {
   baseUrl: string
@@ -67,10 +70,13 @@ export const createDocsClient = (options: {
       const { results } = await call<{ results: Record<string, EntryPoints> }>('POST', admin('/entry-points/'), body)
       return results
     },
-    document: (id) => call<DocumentInfo>('GET', admin(`/documents/${id}/`)),
-    grants(source) {
+    async document(id) {
+      const info = await call<DocumentInfo>('GET', admin(`/documents/${id}/`))
+      return { ...info, grants: info.grants.map(toGrant) }
+    },
+    async grants(source) {
       const query = source ? `&source_kind=${encodeURIComponent(source.kind)}&source_id=${encodeURIComponent(source.id)}` : ''
-      return all<Grant>(admin(`/grants/?page_size=200${query}`))
+      return (await all<Grant>(admin(`/grants/?page_size=200${query}`))).map(toGrant)
     },
     users: () => all<Person>(admin('/users/?page_size=200')),
     putGrantMembers: (grantId, members, asOf) =>
