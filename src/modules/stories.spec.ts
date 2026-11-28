@@ -327,17 +327,77 @@ describe('stories, without a database', () => {
 
   it('M5: a copy in Drive becomes a document of its own, once', async () => {
     t.docs.addDoc('M', 'M', { accesses: { alice: 'owner' } })
-    const event = { id: 'copy-file', instance: ALICE, name: 'M (copie).docs-note', metadata: { externalId: 'M' }, written_by: 'drive', actor: { sub: 'alice' } }
+    const original = t.stack.put(ALICE, { externalId: 'M', name: 'M.docs-note', role: 'owner' })
+    const copy = t.stack.copyFile(ALICE, original.fileId, 'M (copie).docs-note')
+    const event = { id: copy.fileId, instance: ALICE, name: copy.name, metadata: { externalId: 'M', externalCopyOf: original.fileId }, written_by: 'drive', actor: { sub: 'alice' } }
     await t.emit(DRIVE.fileCopied, event)
     const copies = () => [...t.docs.docs.keys()].filter((id) => id.startsWith('M-copy'))
     expect(copies()).toHaveLength(1)
     expect(t.docs.docs.get(copies()[0]!)!.title).toBe('M (copie)')
-    expect(t.stack.sent.at(-1)).toMatchObject({ op: 'ensure', fileId: 'copy-file', externalId: copies()[0], role: 'owner' })
-    // Delivered again: the key finds the copy, nothing is duplicated, the same pointer is asked
+    expect(t.stack.sent.at(-1)).toMatchObject({ op: 'ensure', fileId: copy.fileId, externalId: copies()[0], role: 'owner', onlyIfExists: true })
+    // Side by side: the original still stands for its document, the copy for its own, and its mark is gone
+    expect(t.stack.pointerOf(ALICE, 'M')!.fileId).toBe(original.fileId)
+    expect(t.stack.pointerOf(ALICE, copies()[0]!)).toMatchObject({ fileId: copy.fileId, name: 'M (copie).docs-note' })
+    expect(t.stack.files.get(ALICE)!.get(copy.fileId)!.copyOf).toBeUndefined()
+    // Delivered again: the key finds the copy, nothing is duplicated
     await t.emit(DRIVE.fileCopied, event)
     expect(copies()).toHaveLength(1)
-    expect(t.stack.sent.at(-1)).toMatchObject({ op: 'ensure', fileId: 'copy-file', externalId: copies()[0] })
     expect(t.docs.copies.size).toBe(1)
+  })
+
+  it('a copy moved to another instance before file.copied is one document, one pointer, on the instance it arrived in', async () => {
+    t.docs.addDoc('M', 'M', { accesses: { alice: 'owner' } })
+    const original = t.stack.put(ALICE, { externalId: 'M', name: 'M.docs-note', role: 'owner' })
+    const copy = t.stack.copyFile(ALICE, original.fileId, 'M (copie).docs-note')
+    // The stack moved it: another file, on the other instance, with the metadata it had
+    t.stack.files.get(ALICE)!.delete(copy.fileId)
+    const arrived = t.stack.put(ACME, { externalId: 'M', name: copy.name, copyOf: original.fileId, dirId: 'root' })
+    const base = { name: copy.name, metadata: { externalId: 'M', externalCopyOf: original.fileId }, written_by: 'drive', actor: { sub: 'alice' } }
+    await t.emit(DRIVE.fileMoved, { ...base, id: arrived.fileId, instance: ACME, from: { id: copy.fileId, instance: ALICE, dir_id: 'docs', drive_id: '' } })
+    await t.emit(DRIVE.fileCopied, { ...base, id: copy.fileId, instance: ALICE })
+    const copies = [...t.docs.docs.keys()].filter((id) => id.startsWith('M-copy'))
+    expect(copies).toHaveLength(1)
+    expect(t.stack.pointerOf(ACME, copies[0]!)).toMatchObject({ fileId: arrived.fileId })
+    expect(t.stack.pointerOf(ALICE, copies[0]!)).toBe(null)
+    expect(t.stack.pointerOf(ALICE, 'M')!.fileId).toBe(original.fileId)
+    expect(t.stack.names(ALICE)).toEqual(['M.docs-note'])
+  })
+
+  it('a copy made on an organization instance is made for an owner of the source, in the drive', async () => {
+    t.docs.addDoc('M', 'M', { accesses: { alice: 'owner' } })
+    t.stack.addDrive(ACME, { id: 'team', name: 'Équipe', rootIds: ['root'], members: [] })
+    const original = t.stack.put(ACME, { externalId: 'M', name: 'M.docs-note', role: 'editor', dirId: 'root', driveId: 'team' })
+    const copy = t.stack.copyFile(ACME, original.fileId, 'M (copie).docs-note')
+    await t.emit(DRIVE.fileCopied, { id: copy.fileId, instance: ACME, name: copy.name, metadata: { externalId: 'M', externalCopyOf: original.fileId }, drive_id: 'team', drive_name: 'Équipe', written_by: 'drive' })
+    const copies = [...t.docs.docs.keys()].filter((id) => id.startsWith('M-copy'))
+    expect(copies).toHaveLength(1)
+    expect(t.docs.roleOf(copies[0]!, 'alice')).toBe('owner')
+    expect(t.stack.pointerOf(ACME, copies[0]!)).toMatchObject({ fileId: copy.fileId })
+    expect([...t.docs.grantsById.values()].filter((g) => g.document_id === copies[0] && g.source_id === 'team')).toHaveLength(1)
+    // The original is intact: its title, its pointer, no grant
+    expect(t.docs.docs.get('M')!.title).toBe('M')
+    expect(t.stack.pointerOf(ACME, 'M')!.fileId).toBe(original.fileId)
+    expect([...t.docs.grantsById.values()].filter((g) => g.document_id === 'M')).toHaveLength(0)
+  })
+
+  it('a copy of a document nobody owns is removed, it would open the original', async () => {
+    t.docs.addDoc('M', 'M')
+    const original = t.stack.put(ACME, { externalId: 'M', name: 'M.docs-note' })
+    const copy = t.stack.copyFile(ACME, original.fileId, 'M (copie).docs-note')
+    await t.emit(DRIVE.fileCopied, { id: copy.fileId, instance: ACME, name: copy.name, metadata: { externalId: 'M', externalCopyOf: original.fileId }, written_by: 'drive' })
+    expect(t.stack.files.get(ACME)!.has(copy.fileId)).toBe(false)
+    expect(t.stack.files.get(ACME)!.has(original.fileId)).toBe(true)
+    expect([...t.docs.docs.keys()].filter((id) => id.startsWith('M-copy'))).toHaveLength(0)
+  })
+
+  it('the sync ignores a copy not taken in yet: neither kept nor removed', async () => {
+    const t = setup()
+    t.docs.addDoc('A', 'A', { accesses: { alice: 'owner' } })
+    const original = t.stack.put(ALICE, { externalId: 'A', name: 'A.docs-note', role: 'owner' })
+    const copy = t.stack.copyFile(ALICE, original.fileId, 'A (copie).docs-note')
+    await t.resync.run()
+    expect(t.stack.files.get(ALICE)!.get(original.fileId)).toBeDefined()
+    expect(t.stack.files.get(ALICE)!.get(copy.fileId)).toMatchObject({ copyOf: original.fileId, name: 'A (copie).docs-note' })
   })
 
   it('two gestures delivered at once, in either order, end with the later one', async () => {
@@ -402,14 +462,19 @@ describe('stories, without a database', () => {
   it('a gesture on a copy not yet processed aims at the copy, and the copy event then makes no second document', async () => {
     t.docs.addDoc('M', 'Plan', { accesses: { alice: 'owner' } })
     t.docs.addDoc('N', 'Plan', { accesses: { alice: 'owner' } })
-    const file = (doc: string, name: string) => ({ id: `copy-${doc}`, instance: ALICE, name: `${name}.docs-note`, metadata: { externalId: doc, externalCopyOf: `source-${doc}`, externalRole: 'owner' }, written_by: 'drive', actor: { sub: 'alice' } })
+    const files = new Map(['M', 'N'].map((doc) => {
+      const original = t.stack.put(ALICE, { externalId: doc, name: `${doc}.docs-note`, role: 'owner' })
+      return [doc, t.stack.copyFile(ALICE, original.fileId, `${doc} (copie).docs-note`)] as const
+    }))
+    const file = (doc: string, name: string) => ({ id: files.get(doc)!.fileId, instance: ALICE, name: `${name}.docs-note`, metadata: { externalId: doc, externalCopyOf: 'source', externalRole: 'owner' }, written_by: 'drive', actor: { sub: 'alice' } })
     const copies = (doc: string) => [...t.docs.docs.keys()].filter((id) => id.startsWith(`${doc}-copy`))
     // Renamed before file.copied: the copy takes the name, the original keeps its title
     await t.emit(DRIVE.fileUpdated, file('M', 'Plan v2'))
     expect(t.docs.docs.get('M')!.title).toBe('Plan')
     expect(copies('M')).toHaveLength(1)
     expect(t.docs.docs.get(copies('M')[0]!)!.title).toBe('Plan v2')
-    expect(t.stack.sent.at(-1)).toMatchObject({ op: 'ensure', fileId: 'copy-M', externalId: copies('M')[0], role: 'owner' })
+    expect(t.stack.sent.at(-1)).toMatchObject({ op: 'ensure', fileId: files.get('M')!.fileId, externalId: copies('M')[0], role: 'owner' })
+    expect(t.stack.pointerOf(ALICE, 'M')!.name).toBe('M.docs-note')
     // Trashed before file.copied: the copy goes to the trash of Docs, not the original
     await t.emit(DRIVE.fileTrashed, file('N', 'Plan'))
     expect(t.docs.docs.get('N')!.deleted).toBe(false)
@@ -425,9 +490,9 @@ describe('stories, without a database', () => {
     t.docs.addDoc('X', 'X', { accesses: { alice: 'owner', bob: 'editor' } })
     // A pointer in a drive, put in the trash by an editor at t0; the service wrote it at t0+1 without lifting the trash
     t.stack.addDrive(ACME, { id: 'team', name: 'Équipe', rootIds: ['root'], members: [] })
-    t.stack.put(ACME, { externalId: 'X', name: 'X.docs-note', dirId: 'root', driveId: 'team', trashed: true, asOf: at(0) })
+    const pointer = t.stack.put(ACME, { externalId: 'X', name: 'X.docs-note', dirId: 'root', driveId: 'team', trashed: true, asOf: at(0) })
     await t.stack.send([{ op: 'ensure', instance: ACME, externalId: 'X', name: 'X.docs-note', onlyIfExists: true, asOf: at(1) }])
-    await t.emit(DRIVE.fileTrashed, { id: 'x1', instance: ACME, name: 'X.docs-note', metadata: { externalId: 'X', externalRole: 'editor' }, written_by: 'drive', actor: { sub: 'bob' }, updated_at: at(0) })
+    await t.emit(DRIVE.fileTrashed, { id: pointer.fileId, instance: ACME, name: 'X.docs-note', metadata: { externalId: 'X', externalRole: 'editor' }, written_by: 'drive', actor: { sub: 'bob' }, updated_at: at(0) })
     expect(t.stack.pointerOf(ACME, 'X')!.trashed).toBe(false)
   })
 

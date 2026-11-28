@@ -64,17 +64,50 @@ export const driveRoutes = (deps: {
     await handler(f, externalId)
   }
 
-  /** The copy of a pointer keeps the externalId of its source until the service ensures it: a gesture on it aims at the copy. */
-  const withGesture = (handler: (f: FileEvent, externalId: string) => Promise<void>): Handler =>
+  /** Who a copy is made for: the one who copied, else an owner of the source (an organization instance has no actor). */
+  const copierOf = async (f: FileEvent, externalId: string): Promise<string | null> => {
+    if (f.actor) return f.actor.sub
+    const info = await docs.document(externalId).catch((err: unknown) => {
+      if (err instanceof DocsError && err.status === 404) return null
+      throw err
+    })
+    return info?.owners.find((o) => o.sub)?.sub ?? null
+  }
+
+  /**
+   * The copy of the document that a file copied in Drive stands for, made once per key, and the pointer of the
+   * file ensured to it (only if the file is still there: it may have moved). Null when there is none: the file
+   * then goes, it would open the original.
+   */
+  const takeCopy = async (f: FileEvent, externalId: string, key: string): Promise<string | null> => {
+    const sub = await copierOf(f, externalId)
+    if (!sub) {
+      logger.warn({ fileId: f.id, externalId }, 'a copy of a document nobody owns: the file is removed')
+      await pointers.send([{ op: 'remove', instance: f.instance, externalId, fileId: f.id }])
+      return null
+    }
+    const title = titleOf(f.name, options.suffix)
+    const copy = await docs.copy(externalId, { key, sub, title })
+    if (!copy) return null
+    await pointers.send([{ op: 'ensure', instance: f.instance, externalId: copy.id, fileId: f.id, name: pointerName(title, options.suffix), role: 'owner', onlyIfExists: true }], f.updated_at)
+    // Writing a file that exists emits no file.created: the drive gets its grant here (C2)
+    if (f.drive_id) await grantDrive(copy.id, f.instance, f.drive_id, f.drive_name)
+    return copy.id
+  }
+
+  const copyKey = (f: FileEvent) => `${f.instance}:${f.id}`
+
+  /**
+   * The copy of a pointer keeps the externalId of its source until the service ensures it: a gesture on it aims at
+   * the copy. A copy moved to another instance before that is the file copied from `from`.
+   */
+  const withGesture = (handler: (f: FileEvent, externalId: string) => Promise<void>, keyOf = copyKey): Handler =>
     withPointer(async (f, externalId) => {
       if (!meta(f, 'externalCopyOf')) return handler(f, externalId)
-      if (!f.actor) return
-      const title = titleOf(f.name, options.suffix)
-      const copy = await docs.copy(externalId, { key: `${f.instance}:${f.id}`, sub: f.actor.sub, title })
-      if (!copy) return
-      await pointers.send([{ op: 'ensure', instance: f.instance, externalId: copy.id, fileId: f.id, name: pointerName(title, options.suffix), role: 'owner' }], f.updated_at)
+      const copyId = await takeCopy(f, externalId, keyOf(f))
+      if (!copyId) return
       // The one who copies owns the copy
-      await handler({ ...f, metadata: { ...f.metadata, externalRole: 'owner' } }, copy.id)
+      await handler({ ...f, metadata: { ...f.metadata, externalRole: 'owner' } }, copyId)
     })
 
   return {
@@ -94,12 +127,7 @@ export const driveRoutes = (deps: {
     },
     // A copy in Drive is a new document, owned by the one who copies (M5, M6)
     [DRIVE.fileCopied]: withPointer(async (f, externalId) => {
-      if (!f.actor) return
-      const title = titleOf(f.name, options.suffix)
-      // Made once per file copied: Docs finds the copy again by its key
-      const copy = await docs.copy(externalId, { key: `${f.instance}:${f.id}`, sub: f.actor.sub, title })
-      if (!copy) return
-      await pointers.send([{ op: 'ensure', instance: f.instance, externalId: copy.id, fileId: f.id, name: pointerName(title, options.suffix), role: 'owner' }], f.updated_at)
+      await takeCopy(f, externalId, copyKey(f))
     }),
     // Renamed in Drive: the title of Docs follows when the person may edit (R2), else the name comes back (R3)
     [DRIVE.fileUpdated]: withGesture(async (f, externalId) => {
@@ -144,7 +172,7 @@ export const driveRoutes = (deps: {
         await pointers.send([{ op: 'ensure', instance: f.instance, externalId, fileId: f.id, name: f.name, role: arrived ? undefined : role }], f.updated_at)
       }
       if (!arrived && f.actor) await pointers.reconcile([{ sub: f.actor.sub, instance: f.instance }], externalId)
-    }),
+    }, (f) => (f.from ? `${f.from.instance}:${f.from.id}` : copyKey(f))),
     // Only the owner trashes a document (T1); anyone else gets the pointer back (T3, T7)
     [DRIVE.fileTrashed]: withGesture(async (f, externalId) => {
       const restore = () => pointers.send([{ op: 'restore', instance: f.instance, externalId, fileId: f.id }])

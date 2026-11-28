@@ -50,6 +50,8 @@ export interface StackPointer {
   trashed: boolean
   driveId?: string
   asOf?: string
+  /** A copy made in Drive, until the service takes it in: the file it was copied from */
+  copyOf?: string
 }
 
 export interface DriveMember {

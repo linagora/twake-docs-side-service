@@ -63,7 +63,7 @@ export const createStack = (options: {
 
 /** The stack in memory: it applies the commands as the real one does. */
 export class FakeStack implements Stack {
-  /** instance -> externalId -> pointer */
+  /** instance -> fileId -> pointer: an instance holds several files for one document, a copy not taken in yet included */
   files = new Map<string, Map<string, StackPointer & { asOf: string }>>()
   drives = new Map<string, SharedDrive & { owner: string }>()
   mime = 'application/vnd.twake.docs'
@@ -72,26 +72,44 @@ export class FakeStack implements Stack {
   batches = 0
   private next = 1
 
-  pointerOf(instance: string, externalId: string) {
-    return this.files.get(instance)?.get(externalId) ?? null
+  private all(instance: string) {
+    return [...(this.files.get(instance)?.values() ?? [])]
   }
 
-  /** Names of the untrashed pointers of an instance, sorted. */
+  /** The file of a command: by fileId, else the pointer of the document, which is never a copy not taken in yet. */
+  private find(instance: string, fileId: string | undefined, externalId: string) {
+    if (fileId) return this.files.get(instance)?.get(fileId) ?? null
+    return this.all(instance).find((p) => p.externalId === externalId && !p.copyOf) ?? null
+  }
+
+  pointerOf(instance: string, externalId: string) {
+    return this.find(instance, undefined, externalId)
+  }
+
+  /** Names of the untrashed files of an instance, sorted. */
   names(instance: string) {
-    return [...(this.files.get(instance)?.values() ?? [])].filter((p) => !p.trashed).map((p) => p.name).sort()
+    return this.all(instance).filter((p) => !p.trashed).map((p) => p.name).sort()
   }
 
   put(instance: string, pointer: Partial<StackPointer> & { externalId: string; name: string }) {
     const map = this.files.get(instance) ?? new Map()
     this.files.set(instance, map)
-    map.set(pointer.externalId, {
-      fileId: `f${this.next++}`,
+    const file = {
       mime: this.mime,
       dirId: 'docs-folder',
       trashed: false,
       asOf: '',
-      ...pointer
-    })
+      ...pointer,
+      fileId: pointer.fileId ?? `f${this.next++}`
+    }
+    map.set(file.fileId, file)
+    return file
+  }
+
+  /** A file copied in Drive: it keeps the externalId of its source and is marked until an ensure by its fileId takes it in. */
+  copyFile(instance: string, sourceFileId: string, name: string) {
+    const source = this.files.get(instance)!.get(sourceFileId)!
+    return this.put(instance, { ...source, fileId: undefined, name, copyOf: sourceFileId })
   }
 
   addDrive(owner: string, drive: SharedDrive) {
@@ -130,23 +148,23 @@ export class FakeStack implements Stack {
   }
 
   private applySync(it: SyncItem) {
-    const scope = [...(this.files.get(it.instance)?.values() ?? [])].filter((p) => p.mime === this.mime && !this.ownsDriveOf(it.instance, p))
+    // A copy not taken in yet is the service's to handle: it is no second pointer of its source
+    const scope = this.all(it.instance).filter((p) => p.mime === this.mime && !p.copyOf && !this.ownsDriveOf(it.instance, p))
+    const remove = (p: StackPointer) => this.apply({ op: 'remove', instance: it.instance, externalId: p.externalId, fileId: p.fileId, asOf: it.asOf })
     const wanted = new Set(it.wanted.map((w) => w.externalId))
     for (const w of it.wanted) {
-      const current = this.pointerOf(it.instance, w.externalId)
-      if (current && !scope.includes(current)) continue
-      if (!current && w.onlyIfExists) continue
+      const [kept, ...extra] = scope.filter((p) => p.externalId === w.externalId)
+      extra.forEach(remove)
+      if (!kept && w.onlyIfExists) continue
       const unchanged =
-        current &&
-        (current.trashed || current.name === w.name) &&
-        (current.role ?? undefined) === w.role &&
-        (w.trashed === undefined || w.trashed === current.trashed)
+        kept &&
+        (kept.trashed || kept.name === w.name) &&
+        (kept.role ?? undefined) === w.role &&
+        (w.trashed === undefined || w.trashed === kept.trashed)
       if (unchanged) continue
-      this.apply({ op: 'ensure', instance: it.instance, externalId: w.externalId, name: w.name, role: w.role, onlyIfExists: w.onlyIfExists, trashed: w.trashed, asOf: it.asOf })
+      this.apply({ op: 'ensure', instance: it.instance, externalId: w.externalId, fileId: kept?.fileId, name: w.name, role: w.role, onlyIfExists: w.onlyIfExists, trashed: w.trashed, asOf: it.asOf })
     }
-    for (const p of scope) {
-      if (!wanted.has(p.externalId)) this.apply({ op: 'remove', instance: it.instance, externalId: p.externalId, asOf: it.asOf })
-    }
+    scope.filter((p) => !wanted.has(p.externalId)).forEach(remove)
   }
 
   private apply(it: PointerItem) {
@@ -159,19 +177,21 @@ export class FakeStack implements Stack {
         return
       }
     }
-    const current = this.pointerOf(it.instance, it.externalId)
+    const current = this.find(it.instance, it.fileId, it.externalId)
     if (current && current.asOf && it.asOf < current.asOf) return
     switch (it.op) {
       case 'ensure':
         if (!current) {
           if (it.onlyIfExists) return
-          this.put(it.instance, { externalId: it.externalId, name: it.name!, role: it.role, dirId: it.dirId ?? 'docs-folder', asOf: it.asOf })
+          const created = this.put(it.instance, { externalId: it.externalId, name: it.name!, role: it.role, dirId: it.dirId ?? 'docs-folder', asOf: it.asOf })
           if (it.dirId) {
             const drive = [...this.drives.values()].find((d) => d.owner === it.instance && d.rootIds.includes(it.dirId!))
-            if (drive) this.pointerOf(it.instance, it.externalId)!.driveId = drive.id
+            if (drive) created.driveId = drive.id
           }
           return
         }
+        delete current.copyOf
+        current.externalId = it.externalId
         if (it.trashed !== undefined) current.trashed = it.trashed
         current.name = it.name ?? current.name
         current.role = it.role
@@ -179,7 +199,7 @@ export class FakeStack implements Stack {
         current.asOf = it.asOf
         return
       case 'remove':
-        this.files.get(it.instance)?.delete(it.externalId)
+        if (current) this.files.get(it.instance)?.delete(current.fileId)
         return
       case 'trash':
       case 'restore':
