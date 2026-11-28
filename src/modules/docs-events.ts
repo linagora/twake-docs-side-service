@@ -3,7 +3,7 @@ import type { Logger } from 'pino'
 import { MalformedEventError, type Incoming } from '../events/envelope.ts'
 import { DOCS } from '../events/topology.ts'
 import type { Handler } from '../events/router.ts'
-import type { Docs, DocumentInfo, Grant } from '../product/port.ts'
+import type { Docs, DocumentInfo, Grant, Person } from '../product/port.ts'
 import { DocsError } from '../product/port.ts'
 import type { Grants } from './grants/grants.ts'
 import { pointerName, type PointerOptions, type Pointers, type Who } from './pointers/reconcile.ts'
@@ -57,6 +57,9 @@ const documentOf = async (docs: Docs, id: string): Promise<DocumentInfo | null> 
   }
 }
 
+/** Everyone who may hold a pointer of the document: Docs lists its owners apart from the other people. */
+const everyone = (info: DocumentInfo, list: Person[]) => people([...info.owners, ...list])
+
 /** The pointers of the shared drives holding a document. */
 const drivePointers = (info: DocumentInfo) =>
   info.grants.filter((g) => g.source_kind === 'shared_drive' && g.owner_instance)
@@ -90,7 +93,7 @@ export const docsRoutes = (deps: {
       ...drivePointers(info).map((g) => ({ op, instance: g.owner_instance!, externalId: id }))
     ]
     await pointers.send(items)
-    await pointers.reconcile(people(info.tree_accessors), id)
+    await pointers.reconcile(everyone(info, info.tree_accessors), id)
   }
 
   return {
@@ -130,13 +133,13 @@ export const docsRoutes = (deps: {
       if (!info) return
       const name = pointerName(info.title, options.suffix)
       await pointers.send(drivePointers(info).map((g) => ({ op: 'ensure' as const, instance: g.owner_instance!, externalId: doc.id, name, onlyIfExists: true })))
-      await pointers.reconcile(people(info.accessors), doc.id)
+      await pointers.reconcile(everyone(info, info.accessors), doc.id)
     },
     [DOCS.documentMoved]: async (event) => {
       const doc = parse(document, event)
       const info = await documentOf(docs, doc.id)
       // Docs brings the accesses the grants give back itself (M4)
-      if (info) await pointers.reconcile(people(info.tree_accessors), doc.id)
+      if (info) await pointers.reconcile(everyone(info, info.tree_accessors), doc.id)
     },
     [DOCS.documentTrashed]: async (event) => trashOrRestore(parse(document, event).id, 'trash'),
     [DOCS.documentRestored]: async (event) => trashOrRestore(parse(document, event).id, 'restore'),

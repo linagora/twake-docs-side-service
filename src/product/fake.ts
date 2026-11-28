@@ -142,6 +142,8 @@ export class FakeDocs implements Docs {
     const owners = [...accessors.keys()].filter((sub) => this.roleOf(id, sub) === 'owner').map((sub) => this.person(sub))
     const treeAccessors = new Map<string, Person>()
     for (const tid of this.tree(this.rootOf(id))) for (const sub of this.docs.get(tid)!.accesses.keys()) treeAccessors.set(sub, this.person(sub))
+    // As the twake app answers: the owners apart, never in the lists of people
+    const notOwner = (p: Person) => !owners.some((o) => o.sub === p.sub)
     return {
       id,
       title: doc.title,
@@ -149,8 +151,8 @@ export class FakeDocs implements Docs {
       root_id: this.rootOf(id),
       deleted: this.isDeleted(id),
       owners,
-      accessors: [...accessors.values()],
-      tree_accessors: [...treeAccessors.values()],
+      accessors: [...accessors.values()].filter(notOwner),
+      tree_accessors: [...treeAccessors.values()].filter(notOwner),
       grants: [...this.grantsById.values()].filter((g) => g.document_id === id).map((g) => this.grantOf(g))
     }
   }

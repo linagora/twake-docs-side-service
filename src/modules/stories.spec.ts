@@ -229,6 +229,12 @@ describe('stories, without a database', () => {
     expect(t.docs.docs.get('R')!.title).toBe('New')
     await t.emit(DOCS.documentUpdated, { id: 'R', title: 'New' })
     expect(t.stack.names(BOB)).toEqual(['New.docs-note'])
+    // R1: renamed in Docs, the owner's pointer follows too (Docs lists the owners apart)
+    await t.emit(DOCS.documentUpdated, { id: 'R', title: 'Newer' })
+    t.docs.docs.get('R')!.title = 'Newest'
+    await t.emit(DOCS.documentUpdated, { id: 'R', title: 'Newest' })
+    expect(t.stack.names(ALICE)).toEqual(['Newest.docs-note'])
+    expect(t.stack.names(BOB)).toEqual(['Newest.docs-note'])
   })
 
   it('M5: a copy in Drive becomes a document of its own, once', async () => {
