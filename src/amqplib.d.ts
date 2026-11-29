@@ -5,6 +5,7 @@ declare module 'amqplib' {
     properties: { headers?: Record<string, unknown>; messageId?: string; contentType?: string }
   }
   interface ConfirmChannel {
+    checkQueue(queue: string): Promise<{ messageCount: number }>
     get(queue: string, options: { noAck: boolean }): Promise<Message | false>
     ack(message: Message): void
     nack(message: Message, allUpTo: boolean, requeue: boolean): void

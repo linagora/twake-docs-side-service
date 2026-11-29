@@ -30,10 +30,29 @@ export class MalformedEventError extends Error {
   override name = 'MalformedEventError'
 }
 
-export const parseIncoming = (
-  message: unknown,
-  properties: { exchange: string; routingKey: string; messageId?: string }
-): Incoming => {
+export const REPLAYED_FROM = 'x-replayed-from'
+
+export interface Delivery {
+  exchange: string
+  routingKey: string
+  messageId?: string
+  headers?: Record<string, unknown>
+}
+
+/**
+ * A message replayed from the dead letter queue is published on the queue of the service itself, by the default
+ * exchange: the exchange and routing key it first came in by are in a header. Only from the default exchange.
+ */
+const origin = (delivery: Delivery): Delivery => {
+  const from = delivery.headers?.[REPLAYED_FROM]
+  if (delivery.exchange !== '' || typeof from !== 'string') return delivery
+  const slash = from.indexOf('/')
+  if (slash < 1) return delivery
+  return { ...delivery, exchange: from.slice(0, slash), routingKey: from.slice(slash + 1) }
+}
+
+export const parseIncoming = (message: unknown, delivery: Delivery): Incoming => {
+  const properties = origin(delivery)
   const asEvent = cloudEvent.safeParse(message)
   if (asEvent.success) {
     const e = asEvent.data

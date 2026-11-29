@@ -1,4 +1,4 @@
-/** Puts the messages of the dead letter queue back where they came from. */
+/** Puts the messages of the dead letter queue back on the queue of the service, once each. */
 
 export interface DeadMessage {
   body: Buffer
@@ -10,13 +10,18 @@ export interface DeadMessage {
 }
 
 export interface Source {
+  /** How many messages the dead letter queue holds now: a pass reads no more, whatever it puts back after */
+  count: number
   /** The next message of the dead letter queue, or null when it is empty */
   next(): Promise<DeadMessage | null>
 }
 
 export interface Target {
-  /** Publish with confirmation; rejects when no queue takes the message */
-  publish(exchange: string, routingKey: string, body: Buffer, properties: { messageId?: string; contentType?: string }): Promise<void>
+  /**
+   * Publish on the queue of the service alone, by the default exchange, with confirmation; rejects when the broker
+   * does not take it. `replayedFrom` is `exchange/routingKey`, what the message first came in by.
+   */
+  publish(body: Buffer, properties: { messageId?: string; contentType?: string; replayedFrom: string }): Promise<void>
 }
 
 interface Death {
@@ -46,7 +51,10 @@ export const replay = async (
 ): Promise<{ replayed: number; kept: number }> => {
   let replayed = 0
   const kept: DeadMessage[] = []
-  for (let message = await source.next(); message; message = await source.next()) {
+  // A message that fails again goes back to the tail of the dead letter queue: only the first `count` are read
+  for (let read = 0; read < source.count; read++) {
+    const message = await source.next()
+    if (!message) break
     const origin = originOf(message.headers, queue)
     if (!origin) {
       log('a message without x-death stays in the queue')
@@ -54,7 +62,14 @@ export const replay = async (
       continue
     }
     try {
-      await target.publish(origin.exchange, origin.routingKey, message.body, { messageId: message.messageId, contentType: message.contentType })
+      JSON.parse(message.body.toString('utf8'))
+    } catch {
+      log(`${origin.exchange}/${origin.routingKey}: a body that is not JSON stays in the queue`)
+      kept.push(message)
+      continue
+    }
+    try {
+      await target.publish(message.body, { messageId: message.messageId, contentType: message.contentType, replayedFrom: `${origin.exchange}/${origin.routingKey}` })
     } catch (err) {
       log(`${origin.exchange}/${origin.routingKey} was not taken, the message stays in the queue: ${(err as Error).message}`)
       kept.push(message)

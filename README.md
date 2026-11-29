@@ -40,7 +40,7 @@ Optional, with their defaults in `src/config.ts`:
   RABBITMQ_URL=amqp://... node dist/replay-dlq.js
   ```
 
-  Each message is published again to the exchange and routing key it came in by (read in `x-death`), and removed from the dead letter queue. A message whose origin is unknown, or that no queue takes, stays there. Other queues bound to the same exchange and key receive the message again too.
+  A pass reads the messages the dead letter queue holds when it starts, once each. Each is published on the queue of the service alone (default exchange, the queue name as routing key), with the exchange and routing key it first came in by, read in `x-death`, in the `x-replayed-from` header, and is removed from the dead letter queue. The other consumers of that exchange do not get it again. A message whose origin is unknown, whose body is not JSON, or that the broker does not take, stays in the queue. One that fails again goes back to the queue's tail and waits for the next pass.
 - Handlers are idempotent, and the guards of Docs and of the stack refuse an older gesture, so a replay late changes nothing it should not.
 
 ## Checks

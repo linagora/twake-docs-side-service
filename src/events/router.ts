@@ -1,13 +1,13 @@
 import { DeadLetterError } from '@linagora/rabbitmq-client'
 import type { Logger } from 'pino'
-import { MalformedEventError, parseIncoming, type Incoming } from './envelope.ts'
+import { MalformedEventError, parseIncoming, type Delivery, type Incoming } from './envelope.ts'
 
 export type Outcome = 'handled' | 'unrouted' | 'dead' | 'failed'
 
 export type Handler = (event: Incoming) => Promise<void>
 
 export interface Router {
-  handle(message: unknown, properties: { exchange: string; routingKey: string; messageId?: string }): Promise<Outcome>
+  handle(message: unknown, properties: Delivery): Promise<Outcome>
 }
 
 /**
