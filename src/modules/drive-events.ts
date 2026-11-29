@@ -79,23 +79,27 @@ export const driveRoutes = (deps: {
     await handler(f, externalId)
   }
 
+  /** The drive already holds a grant on the document: it gives its members the access, so it vouches for the pointer. */
+  const driveHolds = async (externalId: string, drive: string | null): Promise<boolean> => {
+    if (!drive) return false
+    const info = await documentOf(docs, externalId)
+    return !!info?.grants.some((g) => g.source_kind === 'shared_drive' && g.source_id === drive)
+  }
+
   /**
-   * A pointer written by a person is not proof that she may read the document it names. A drive gets a grant on a
-   * document, or a copy of it, only when the person who did the gesture reads it, or, without a person (an
-   * organization instance), when the drive concerned already holds a grant on it.
+   * A pointer written by a person is not proof that she may read the document it names. A copy of it is made, and
+   * the drive gets a grant on the copy, only when the person who did the gesture reads the document, or the drive of
+   * the file already holds a grant on it (the rule of the organizations, and of a member Docs does not know yet).
+   * The stack names as `actor` the owner of the instance, and as `author` the member of her drive who wrote: the
+   * author's right counts. Docs knows her by e-mail, in the people of the document.
    */
   const mayGrant = async (f: FileEvent, externalId: string, viaDrive: string | null): Promise<boolean> => {
-    // The stack names as `actor` the owner of the instance, and as `author` the member of her drive who wrote: it is
-    // the author's right on the source that counts. Docs knows her by e-mail, in the people of the document.
     if (f.author) {
       const email = f.author.email.toLowerCase()
       const info = await documentOf(docs, externalId)
-      return !!info && [...info.owners, ...info.accessors].some((p) => p.email?.toLowerCase() === email)
-    }
-    if (f.actor) return (await roleOf(f.actor.sub, externalId)) !== null
-    if (!viaDrive) return false
-    const info = await documentOf(docs, externalId)
-    return !!info?.grants.some((g) => g.source_kind === 'shared_drive' && g.source_id === viaDrive)
+      if (info && [...info.owners, ...info.accessors].some((p) => p.email?.toLowerCase() === email)) return true
+    } else if (f.actor && (await roleOf(f.actor.sub, externalId)) !== null) return true
+    return driveHolds(externalId, viaDrive)
   }
 
   /** Who a copy is made for: the one who copied, else an owner of the source (an organization instance has no actor). */
@@ -112,8 +116,9 @@ export const driveRoutes = (deps: {
    */
   const takeCopy = async (f: FileEvent, externalId: string, key: string, viaDrive: string | null): Promise<string | null> => {
     if (!(await mayGrant(f, externalId, viaDrive))) {
-      logger.warn({ fileId: f.id, externalId }, 'a copy of a document nobody here may read: the file is removed')
-      await pointers.send([{ op: 'remove', instance: f.instance, externalId, fileId: f.id }])
+      // In the trash, not destroyed: the person can take it out if it was a mistake
+      logger.warn({ fileId: f.id, externalId }, 'a copy of a document nobody here may read: the file goes to the trash')
+      await pointers.send([{ op: 'trash', instance: f.instance, externalId, fileId: f.id }])
       return null
     }
     const sub = await copierOf(f, externalId)
@@ -197,9 +202,10 @@ export const driveRoutes = (deps: {
       const left = from.drive_id || null
       const arrived = f.drive_id || null
       if (left === arrived) return // within a drive or a Drive: nothing changes in Docs (S15)
-      // Without a person (an organization instance) nobody's right is known: the drive left must already hold a grant
-      // on the document, else a forged pointer could take any document into a drive
-      const unproven = (!f.actor || !!f.author) && arrived !== null && !(await mayGrant(f, externalId, left))
+      // Without a person (an organization instance, the service) nobody's right is known: the drive left must already
+      // hold a grant on the document, else a forged pointer could take any document into a drive. With an author,
+      // Docs decides whether she may manage the document.
+      const unproven = !f.actor && !f.author && arrived !== null && !(await driveHolds(externalId, left))
       if (unproven) logger.warn({ fileId: f.id, externalId }, 'a move into a drive of a document the drive left does not hold: refused')
       // One call to Docs: the date, the right of the person (only an owner or an administrator takes a document
       // in or out of a shared drive, S11, S14), the grant of the drive left (S3, S12: grant.deleted brings its
@@ -210,6 +216,7 @@ export const driveRoutes = (deps: {
             field: 'move',
             asOf: f.updated_at,
             sub: f.actor?.sub,
+            authorEmail: f.author?.email,
             left: left ?? undefined,
             arrived: arrived ? { source_id: arrived, owner_instance: f.instance, name: f.drive_name || arrived } : undefined
           })

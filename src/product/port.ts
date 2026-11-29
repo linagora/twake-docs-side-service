@@ -94,6 +94,8 @@ export interface Gesture {
   /** Absent for a move on an instance without an owner */
   sub?: string
   title?: string
+  /** The member of a drive who did the gesture: Docs checks that she may manage the document (403 if not, or unknown) */
+  authorEmail?: string
   /** Move: the sharing id of the drive left, and the drive arrived in */
   left?: string
   arrived?: { source_id: string; owner_instance: string; name: string }

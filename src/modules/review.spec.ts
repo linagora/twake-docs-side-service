@@ -50,7 +50,8 @@ describe('a forged pointer does not give a drive a document it cannot read (B1)'
     await t.emit(DRIVE.fileCopied, { id: 'forged-copy', instance: ACME, name: 'x.docs-note', metadata: { externalId: 'SECRET', externalCopyOf: 'forged' }, drive_id: 'team', drive_name: 'Team', written_by: 'drive', updated_at: at(1) })
     expect([...t.docs.docs.keys()].filter((id) => id.startsWith('SECRET-copy'))).toEqual([])
     expect(t.docs.grantsById.size).toBe(0)
-    expect(t.stack.sent).toEqual([expect.objectContaining({ op: 'remove', instance: ACME, fileId: 'forged-copy' })])
+    // In the trash, not destroyed: the person can take it out if it was a mistake
+    expect(t.stack.sent).toEqual([expect.objectContaining({ op: 'trash', instance: ACME, fileId: 'forged-copy' })])
   })
 
   // B2C: the actor of an event is the owner of the instance, Owen, who can read the document; the author is the member who wrote
@@ -84,7 +85,26 @@ describe('a forged pointer does not give a drive a document it cannot read (B1)'
     await familyCopy(t, 'mallory')
     expect(t.docs.copies.size).toBe(0)
     expect(t.docs.grantsById.size).toBe(0)
-    expect(t.stack.sent).toEqual([expect.objectContaining({ op: 'remove', fileId: 'copy' })])
+    expect(t.stack.sent).toEqual([expect.objectContaining({ op: 'trash', fileId: 'copy' })])
+  })
+
+  it('a member with no account in Docs gets the copy when the drive of the file already holds a grant on the source', async () => {
+    const t = setup()
+    t.docs.addDoc('IN', 'In', { accesses: { alice: 'owner' } })
+    t.docs.addGrant('IN', { source_kind: 'shared_drive', source_id: 'team', owner_instance: ACME, role: 'editor' })
+    await t.emit(DRIVE.fileCopied, { id: 'c1', instance: ACME, name: 'In (copie).docs-note', metadata: { externalId: 'IN', externalCopyOf: 'o' }, author: { instance: 'newcomer.example.net', email: 'newcomer@example.net' }, drive_id: 'team', drive_name: 'Team', written_by: 'drive', updated_at: at(1) })
+    const copy = [...t.docs.docs.keys()].find((id) => id.startsWith('IN-copy'))!
+    expect(copy).toBeDefined()
+    expect(grantsOf(t, copy).map((g) => g.source_id)).toEqual(['team'])
+    expect(t.stack.sent.some((it) => it.op === 'trash' || it.op === 'remove')).toBe(false)
+  })
+
+  it('the same member is refused when the drive holds no grant on the source: the file goes to the trash', async () => {
+    const t = setup()
+    t.docs.addDoc('SECRET', 'Secret', { accesses: { alice: 'owner' } })
+    await t.emit(DRIVE.fileCopied, { id: 'c1', instance: ACME, name: 'S (copie).docs-note', metadata: { externalId: 'SECRET', externalCopyOf: 'o' }, author: { instance: 'newcomer.example.net', email: 'newcomer@example.net' }, drive_id: 'team', written_by: 'drive', updated_at: at(1) })
+    expect(t.docs.copies.size).toBe(0)
+    expect(t.stack.sent).toEqual([expect.objectContaining({ op: 'trash', fileId: 'c1' })])
   })
 
   it('a copy the drive is entitled to is made: the source is in the drive, or the person reads it', async () => {
@@ -112,6 +132,56 @@ describe('a forged pointer does not give a drive a document it cannot read (B1)'
     t.docs.addGrant('D', { source_kind: 'shared_drive', source_id: 'other', owner_instance: ACME, role: 'editor' })
     await t.emit(DRIVE.fileMoved, { id: 'f', instance: ACME, name: 'D.docs-note', metadata: { externalId: 'D' }, drive_id: 'team', drive_name: 'Team', from: { id: 'f', instance: ACME, dir_id: 'a-root', drive_id: 'other' }, updated_at: at(1) })
     expect(grantsOf(t, 'D').map((g) => g.source_id)).toEqual(['team'])
+  })
+
+  // A move needs the right to manage the document, which Docs decides for the author: a reader member of two drives
+  // could otherwise give the second one an editor grant on it
+  const authored = (author: string, actor?: string) => ({
+    id: 'f',
+    instance: ACME,
+    name: 'D.docs-note',
+    metadata: { externalId: 'D' },
+    drive_id: 'team',
+    drive_name: 'Team',
+    ...(actor ? { actor: { sub: actor } } : {}),
+    author: { instance: `${author}.example.net`, email: `${author}@example.net` },
+    from: { id: 'f', instance: ACME, dir_id: 'a-root', drive_id: 'other' },
+    written_by: 'drive',
+    updated_at: at(1)
+  })
+
+  it('a reader, member of two drives of an organization, cannot move the pointer from one to the other', async () => {
+    const t = setup()
+    t.docs.addDoc('D', 'D', { accesses: { alice: 'owner', mallory: 'reader' } })
+    t.docs.addGrant('D', { source_kind: 'shared_drive', source_id: 'other', owner_instance: ACME, role: 'editor' })
+    await t.emit(DRIVE.fileMoved, authored('mallory'))
+    expect(grantsOf(t, 'D').map((g) => g.source_id)).toEqual(['other'])
+    expect(t.stack.sent.length).toBeGreaterThan(0) // the pointer goes back
+  })
+
+  it('the same, in the drives of Owen: the right is the one of the member, not Owen\'s', async () => {
+    const t = setup()
+    t.docs.addUser('owen', 'owen@example.net')
+    t.docs.addDoc('D', 'D', { accesses: { owen: 'owner', mallory: 'reader' } })
+    t.docs.addGrant('D', { source_kind: 'shared_drive', source_id: 'other', owner_instance: 'owen.example.net', role: 'editor' })
+    await t.emit(DRIVE.fileMoved, { ...authored('mallory', 'owen'), instance: 'owen.example.net' })
+    expect(grantsOf(t, 'D').map((g) => g.source_id)).toEqual(['other'])
+  })
+
+  it('a member who owns or administers the document moves it between drives', async () => {
+    const t = setup()
+    t.docs.addDoc('D', 'D', { accesses: { alice: 'owner', bob: 'administrator' } })
+    t.docs.addGrant('D', { source_kind: 'shared_drive', source_id: 'other', owner_instance: ACME, role: 'editor' })
+    await t.emit(DRIVE.fileMoved, authored('bob'))
+    expect(grantsOf(t, 'D').map((g) => g.source_id)).toEqual(['team'])
+  })
+
+  it('a member Docs does not know cannot move it either', async () => {
+    const t = setup()
+    t.docs.addDoc('D', 'D', { accesses: { alice: 'owner' } })
+    t.docs.addGrant('D', { source_kind: 'shared_drive', source_id: 'other', owner_instance: ACME, role: 'editor' })
+    await t.emit(DRIVE.fileMoved, authored('stranger'))
+    expect(grantsOf(t, 'D').map((g) => g.source_id)).toEqual(['other'])
   })
 })
 

@@ -311,6 +311,11 @@ export class FakeDocs implements Docs {
     if (g.field === 'restore' && !role) return 'forbidden'
     if (g.field === 'title' && (!role || RANK[role] < RANK.editor)) return 'forbidden'
     if (g.field === 'move' && g.sub && role !== 'owner' && role !== 'administrator') return 'forbidden'
+    if (g.field === 'move' && g.authorEmail) {
+      const author = this.subOf(g.authorEmail)
+      const authorRole = author ? this.roleOf(documentId, author) : null
+      if (authorRole !== 'owner' && authorRole !== 'administrator') return 'forbidden'
+    }
     if (g.field === 'move') {
       // No await from the date check to the date kept: one transaction
       for (const grant of [...this.grantsById.values()]) {
