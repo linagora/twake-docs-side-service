@@ -304,7 +304,7 @@ export class FakeDocs implements Docs {
     if (!doc) return 'gone'
     // The author, when given, is the person who acts: her rights count, not the sub of the owner of the instance
     const acting = g.authorEmail ? this.accountOf(g.authorEmail, g.authorInstance) : g.sub
-    if (g.authorEmail && !acting) return 'forbidden'
+    if (acting === 'none' || acting === 'refused') return 'forbidden'
     if (!g.authorEmail && g.sub && !this.people.has(g.sub)) throw new DocsError(404, 'no_user', 'no_user', true)
     const kept = g.field === 'restore' ? 'trash' : g.field
     const date = this.gestures.get(documentId)?.[kept]
@@ -331,12 +331,14 @@ export class FakeDocs implements Docs {
     return 'applied'
   }
 
-  /** The one account with this e-mail on this instance, else null: an e-mail alone, or an instance that does not match, names nobody */
-  private accountOf(email: string, instance: string | undefined): string | null {
-    if (!instance) return null
+  /** As Docs: the one account with this e-mail on this instance; 'none' when the instance has no account (404), 'refused' for an e-mail that does not match or several accounts (403) */
+  private accountOf(email: string, instance: string | undefined): string | 'none' | 'refused' {
+    if (!instance) return 'refused'
     const host = (i: string | null) => (i ?? '').replace(/^https?:\/\//, '').replace(/\/$/, '').toLowerCase()
-    const found = [...this.people].filter(([, u]) => u.email.toLowerCase() === email.toLowerCase() && host(u.workplace_fqdn) === host(instance))
-    return found.length === 1 ? found[0]![0] : null
+    const onInstance = [...this.people].filter(([, u]) => host(u.workplace_fqdn) === host(instance))
+    if (onInstance.length === 0) return 'none'
+    const found = onInstance.filter(([, u]) => u.email.toLowerCase() === email.toLowerCase())
+    return found.length === 1 ? found[0]![0] : 'refused'
   }
 
   async copy(documentId: string, copy: { key: string; sub: string; title: string; authorEmail?: string; authorInstance?: string }) {
@@ -346,7 +348,8 @@ export class FakeDocs implements Docs {
     if (known) return { id: known, created: false }
     // The author, when given, is the person who copies: her rights, and the copy is hers
     const who = copy.authorEmail ? this.accountOf(copy.authorEmail, copy.authorInstance) : copy.sub
-    if (!who) throw new DocsError(404, 'no_user', 'no_user', true)
+    if (who === 'none') throw new DocsError(404, 'no_user', 'no_user', true)
+    if (who === 'refused') throw new DocsError(403, 'forbidden', 'forbidden', true)
     await this.getDocument(who, documentId)
     const id = `${documentId}-copy${this.next++}`
     this.addDoc(id, copy.title, { accesses: { [who]: 'owner' } })

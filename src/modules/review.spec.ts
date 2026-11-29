@@ -127,6 +127,15 @@ describe('a forged pointer does not give a drive a document it cannot read (B1)'
     expect(t.stack.sent).toEqual([expect.objectContaining({ op: 'trash', fileId: 'c1' })])
   })
 
+  it('an author whose email is not the one of the account of their instance is refused, never copied in the name of the owner', async () => {
+    const t = setup()
+    t.docs.addDoc('IN', 'In', { accesses: { alice: 'owner' } })
+    t.docs.addGrant('IN', { source_kind: 'shared_drive', source_id: 'team', owner_instance: ACME, role: 'editor' })
+    await newcomerCopy(t, { author: { instance: BOB, email: 'mallory@example.net' } })
+    expect(t.docs.copies.size).toBe(0)
+    expect(t.stack.sent).toEqual([expect.objectContaining({ op: 'trash', fileId: 'c1' })])
+  })
+
   it('no account and no grant of the drive on the source: refused, to the trash', async () => {
     const t = setup()
     t.docs.addDoc('IN', 'In', { accesses: { alice: 'owner' } })
