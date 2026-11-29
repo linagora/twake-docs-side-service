@@ -96,6 +96,8 @@ export interface Gesture {
   title?: string
   /** The member of a drive who did the gesture: Docs checks that she may manage the document (403 if not, or unknown) */
   authorEmail?: string
+  /** Her instance: with the e-mail it names one account, the e-mail alone does not (403 without it) */
+  authorInstance?: string
   /** Move: the sharing id of the drive left, and the drive arrived in */
   left?: string
   arrived?: { source_id: string; owner_instance: string; name: string }
@@ -134,5 +136,5 @@ export interface Docs {
    */
   applyGesture(documentId: string, gesture: Gesture): Promise<GestureResult>
   /** Admin: the copy of a document for a file copied in Drive, key `instance:fileId`: made once, found again by its key. Null when the document is gone */
-  copy(documentId: string, copy: { key: string; sub: string; title: string }): Promise<{ id: string; created: boolean } | null>
+  copy(documentId: string, copy: { key: string; sub: string; title: string; authorEmail?: string; authorInstance?: string }): Promise<{ id: string; created: boolean } | null>
 }

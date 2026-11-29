@@ -302,20 +302,18 @@ export class FakeDocs implements Docs {
     this.calls.push(`gesture:${g.field}:${documentId}`)
     const doc = this.docs.get(documentId)
     if (!doc) return 'gone'
-    if (g.sub && !this.people.has(g.sub)) throw new DocsError(404, 'no_user', 'no_user', true)
+    // The author, when given, is the person who acts: her rights count, not the sub of the owner of the instance
+    const acting = g.authorEmail ? this.accountOf(g.authorEmail, g.authorInstance) : g.sub
+    if (g.authorEmail && !acting) return 'forbidden'
+    if (!g.authorEmail && g.sub && !this.people.has(g.sub)) throw new DocsError(404, 'no_user', 'no_user', true)
     const kept = g.field === 'restore' ? 'trash' : g.field
     const date = this.gestures.get(documentId)?.[kept]
     if (date && g.asOf < date) return 'stale'
-    const role = g.sub ? this.roleOf(documentId, g.sub) : null
+    const role = acting ? this.roleOf(documentId, acting) : null
     if (g.field === 'trash' && role !== 'owner') return 'forbidden'
     if (g.field === 'restore' && !role) return 'forbidden'
     if (g.field === 'title' && (!role || RANK[role] < RANK.editor)) return 'forbidden'
-    if (g.field === 'move' && g.sub && role !== 'owner' && role !== 'administrator') return 'forbidden'
-    if (g.field === 'move' && g.authorEmail) {
-      const author = this.subOf(g.authorEmail)
-      const authorRole = author ? this.roleOf(documentId, author) : null
-      if (authorRole !== 'owner' && authorRole !== 'administrator') return 'forbidden'
-    }
+    if (g.field === 'move' && acting && role !== 'owner' && role !== 'administrator') return 'forbidden'
     if (g.field === 'move') {
       // No await from the date check to the date kept: one transaction
       for (const grant of [...this.grantsById.values()]) {
@@ -333,14 +331,25 @@ export class FakeDocs implements Docs {
     return 'applied'
   }
 
-  async copy(documentId: string, copy: { key: string; sub: string; title: string }) {
+  /** The one account with this e-mail on this instance, else null: an e-mail alone, or an instance that does not match, names nobody */
+  private accountOf(email: string, instance: string | undefined): string | null {
+    if (!instance) return null
+    const host = (i: string | null) => (i ?? '').replace(/^https?:\/\//, '').replace(/\/$/, '').toLowerCase()
+    const found = [...this.people].filter(([, u]) => u.email.toLowerCase() === email.toLowerCase() && host(u.workplace_fqdn) === host(instance))
+    return found.length === 1 ? found[0]![0] : null
+  }
+
+  async copy(documentId: string, copy: { key: string; sub: string; title: string; authorEmail?: string; authorInstance?: string }) {
     this.calls.push(`copy:${documentId}`)
     if (!this.docs.has(documentId)) return null
     const known = this.copies.get(copy.key)
     if (known) return { id: known, created: false }
-    await this.getDocument(copy.sub, documentId)
+    // The author, when given, is the person who copies: her rights, and the copy is hers
+    const who = copy.authorEmail ? this.accountOf(copy.authorEmail, copy.authorInstance) : copy.sub
+    if (!who) throw new DocsError(404, 'no_user', 'no_user', true)
+    await this.getDocument(who, documentId)
     const id = `${documentId}-copy${this.next++}`
-    this.addDoc(id, copy.title, { accesses: { [copy.sub]: 'owner' } })
+    this.addDoc(id, copy.title, { accesses: { [who]: 'owner' } })
     this.copies.set(copy.key, id)
     return { id, created: true }
   }

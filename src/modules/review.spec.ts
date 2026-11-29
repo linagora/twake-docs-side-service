@@ -88,15 +88,60 @@ describe('a forged pointer does not give a drive a document it cannot read (B1)'
     expect(t.stack.sent).toEqual([expect.objectContaining({ op: 'trash', fileId: 'copy' })])
   })
 
-  it('a member with no account in Docs gets the copy when the drive of the file already holds a grant on the source', async () => {
+  it('a member of a drive that holds a grant on the source, whose access is not yet in Docs, gets the copy once Docs knows her', async () => {
+    const t = setup()
+    t.docs.addDoc('IN', 'In', { accesses: { alice: 'owner' } })
+    const grant = t.docs.addGrant('IN', { source_kind: 'shared_drive', source_id: 'team', owner_instance: ACME, role: 'editor' })
+    await t.docs.putGrantMembers(grant, [{ email: 'bob@example.net', workplace_fqdn: BOB }], at(0))
+    await t.emit(DRIVE.fileCopied, { id: 'c1', instance: ACME, name: 'In (copie).docs-note', metadata: { externalId: 'IN', externalCopyOf: 'o' }, author: { instance: BOB, email: 'bob@example.net' }, drive_id: 'team', drive_name: 'Team', written_by: 'drive', updated_at: at(1) })
+    const copy = [...t.docs.docs.keys()].find((id) => id.startsWith('IN-copy'))!
+    expect(grantsOf(t, copy).map((g) => g.source_id)).toEqual(['team'])
+    expect(t.stack.sent.some((it) => it.op === 'trash' || it.op === 'remove')).toBe(false)
+  })
+
+  const newcomerCopy = (t: ReturnType<typeof setup>, extra: object = {}) =>
+    t.emit(DRIVE.fileCopied, { id: 'c1', instance: ACME, name: 'In (copie).docs-note', metadata: { externalId: 'IN', externalCopyOf: 'o' }, author: { instance: 'newcomer.example.net', email: 'newcomer@example.net' }, drive_id: 'team', drive_name: 'Team', written_by: 'drive', updated_at: at(1), ...extra })
+
+  it('a member Docs has no account for gets the copy in the name of the owner of the source, in the drive that holds a grant on it', async () => {
     const t = setup()
     t.docs.addDoc('IN', 'In', { accesses: { alice: 'owner' } })
     t.docs.addGrant('IN', { source_kind: 'shared_drive', source_id: 'team', owner_instance: ACME, role: 'editor' })
-    await t.emit(DRIVE.fileCopied, { id: 'c1', instance: ACME, name: 'In (copie).docs-note', metadata: { externalId: 'IN', externalCopyOf: 'o' }, author: { instance: 'newcomer.example.net', email: 'newcomer@example.net' }, drive_id: 'team', drive_name: 'Team', written_by: 'drive', updated_at: at(1) })
+    await newcomerCopy(t)
     const copy = [...t.docs.docs.keys()].find((id) => id.startsWith('IN-copy'))!
-    expect(copy).toBeDefined()
+    expect(t.docs.roleOf(copy, 'alice')).toBe('owner')
     expect(grantsOf(t, copy).map((g) => g.source_id)).toEqual(['team'])
     expect(t.stack.sent.some((it) => it.op === 'trash' || it.op === 'remove')).toBe(false)
+  })
+
+  it('a copy Docs refuses with 403 is never made in the name of the owner', async () => {
+    const t = setup()
+    t.docs.addDoc('IN', 'In', { accesses: { alice: 'owner' } })
+    t.docs.addGrant('IN', { source_kind: 'shared_drive', source_id: 'team', owner_instance: ACME, role: 'editor' })
+    let calls = 0
+    t.docs.copy = async () => {
+      calls++
+      throw new DocsError(403, 'forbidden', 'forbidden', true)
+    }
+    await newcomerCopy(t)
+    expect(calls).toBe(1)
+    expect(t.stack.sent).toEqual([expect.objectContaining({ op: 'trash', fileId: 'c1' })])
+  })
+
+  it('no account and no grant of the drive on the source: refused, to the trash', async () => {
+    const t = setup()
+    t.docs.addDoc('IN', 'In', { accesses: { alice: 'owner' } })
+    await newcomerCopy(t)
+    expect(t.docs.copies.size).toBe(0)
+    expect(t.stack.sent).toEqual([expect.objectContaining({ op: 'trash', fileId: 'c1' })])
+  })
+
+  it('no account and a file in no drive: refused, to the trash', async () => {
+    const t = setup()
+    t.docs.addDoc('IN', 'In', { accesses: { alice: 'owner' } })
+    t.docs.addGrant('IN', { source_kind: 'shared_drive', source_id: 'team', owner_instance: ACME, role: 'editor' })
+    await newcomerCopy(t, { drive_id: undefined, drive_name: undefined })
+    expect(t.docs.copies.size).toBe(0)
+    expect(t.stack.sent).toEqual([expect.objectContaining({ op: 'trash', fileId: 'c1' })])
   })
 
   it('the same member is refused when the drive holds no grant on the source: the file goes to the trash', async () => {
@@ -400,5 +445,132 @@ describe('the rules the first suite did not check', () => {
   it('the group events and entry points of a document that is gone do not fail', async () => {
     const t = setup()
     await expect(t.emit(DOCS.accessCreated, { document_id: 'GONE', sub: 'alice', email: 'alice@example.net', workplace_fqdn: ALICE })).resolves.toBeUndefined()
+  })
+})
+
+describe('a member of a drive acts with her own rights, not the owner of the drive (B2C)', () => {
+  const OWEN = 'owen.example.net'
+  const onPointer = (type: string, member: string, extra: object = {}) => ({
+    id: 'p',
+    instance: OWEN,
+    name: 'D.docs-note',
+    metadata: { externalId: 'D', externalRole: 'owner' },
+    actor: { sub: 'owen' },
+    author: { instance: `${member}.example.net`, email: `${member}@example.net` },
+    drive_id: 'family',
+    written_by: 'drive',
+    updated_at: at(1),
+    ...extra
+  })
+  const world = (roles: Record<string, 'owner' | 'editor' | 'reader'>) => {
+    const t = setup()
+    t.docs.addUser('owen', 'owen@example.net')
+    t.docs.addDoc('D', 'D', { accesses: roles })
+    return t
+  }
+
+  it('a member who only reads renames her pointer: the title stays, the name comes back', async () => {
+    const t = world({ alice: 'owner', owen: 'editor', bob: 'reader' })
+    await t.emit(DRIVE.fileUpdated, onPointer(DRIVE.fileUpdated, 'bob', { name: 'Mine.docs-note' }))
+    expect(t.docs.docs.get('D')!.title).toBe('D')
+    expect(t.stack.sent).toEqual([expect.objectContaining({ op: 'ensure', name: 'D.docs-note' })])
+  })
+
+  it('a member who edits renames: the title changes, though Owen only reads', async () => {
+    const t = world({ alice: 'owner', owen: 'reader', bob: 'editor' })
+    await t.emit(DRIVE.fileUpdated, onPointer(DRIVE.fileUpdated, 'bob', { name: 'Mine.docs-note' }))
+    expect(t.docs.docs.get('D')!.title).toBe('Mine')
+  })
+
+  it('a member who does not own the document trashes her pointer: it comes back, the document stays', async () => {
+    const t = world({ owen: 'owner', bob: 'editor' })
+    await t.emit(DRIVE.fileTrashed, onPointer(DRIVE.fileTrashed, 'bob'))
+    expect(t.docs.docs.get('D')!.deleted).toBe(false)
+    expect(t.stack.sent).toEqual([expect.objectContaining({ op: 'restore', fileId: 'p' })])
+  })
+
+  it('a member who owns the document trashes it, and restores it', async () => {
+    const t = world({ owen: 'reader', bob: 'owner' })
+    await t.emit(DRIVE.fileTrashed, onPointer(DRIVE.fileTrashed, 'bob'))
+    expect(t.docs.docs.get('D')!.deleted).toBe(true)
+    await t.emit(DRIVE.fileRestored, onPointer(DRIVE.fileRestored, 'bob', { updated_at: at(2) }))
+    expect(t.docs.docs.get('D')!.deleted).toBe(false)
+  })
+
+  it('the copy a member makes is hers, and a copy Docs refuses sends the file to the trash', async () => {
+    const t = world({ alice: 'owner', owen: 'reader', bob: 'reader' })
+    await t.emit(DRIVE.fileCopied, onPointer(DRIVE.fileCopied, 'bob', { metadata: { externalId: 'D', externalCopyOf: 'o' } }))
+    const copy = [...t.docs.docs.keys()].find((id) => id.startsWith('D-copy'))!
+    expect(t.docs.roleOf(copy, 'bob')).toBe('owner')
+    expect(t.docs.roleOf(copy, 'owen')).toBe(null)
+    const refused = world({ alice: 'owner', owen: 'reader', bob: 'reader' })
+    refused.docs.copy = async () => {
+      throw new DocsError(403, 'forbidden', undefined, true)
+    }
+    await refused.emit(DRIVE.fileCopied, onPointer(DRIVE.fileCopied, 'bob', { metadata: { externalId: 'D', externalCopyOf: 'o' } }))
+    expect(refused.stack.sent).toEqual([expect.objectContaining({ op: 'trash', fileId: 'p' })])
+  })
+
+  it('the client sends the e-mail of the author with a gesture and a copy', async () => {
+    const bodies: Record<string, unknown>[] = []
+    const docs = createDocsClient({ baseUrl: 'http://docs', token: 't', fetch: (async (_url: string, init: { body: string }) => (bodies.push(JSON.parse(init.body)), new Response('{"id":"c","created":true}', { status: 200 }))) as unknown as typeof globalThis.fetch })
+    await docs.applyGesture('D', { field: 'title', asOf: at(1), sub: 'owen', authorEmail: 'bob@example.net', title: 'T' })
+    await docs.copy('D', { key: 'k', sub: 'owen', authorEmail: 'bob@example.net', title: 'T' })
+    expect(bodies.map((b) => b['author_email'])).toEqual(['bob@example.net', 'bob@example.net'])
+  })
+})
+
+describe('the author is known by her instance and her e-mail together', () => {
+  const OWEN = 'owen.example.net'
+  const forged = (type: string, extra: object = {}) => ({
+    id: 'p',
+    instance: OWEN,
+    name: 'Mine.docs-note',
+    metadata: { externalId: 'D', externalRole: 'owner' },
+    actor: { sub: 'owen' },
+    // The e-mail of bob on the instance of mallory
+    author: { instance: 'mallory.example.net', email: 'bob@example.net' },
+    drive_id: 'family',
+    written_by: 'drive',
+    updated_at: at(1),
+    ...extra,
+    type
+  })
+  const world = () => {
+    const t = setup()
+    t.docs.addUser('owen', 'owen@example.net')
+    t.docs.addDoc('D', 'D', { accesses: { alice: 'owner', owen: 'editor', bob: 'owner', mallory: 'reader' } })
+    return t
+  }
+
+  it('a rename whose e-mail is not the one of the account of its instance changes nothing, and the name comes back', async () => {
+    const t = world()
+    await t.emit(DRIVE.fileUpdated, forged(DRIVE.fileUpdated))
+    expect(t.docs.docs.get('D')!.title).toBe('D')
+    expect(t.stack.sent).toEqual([expect.objectContaining({ op: 'ensure', name: 'D.docs-note' })])
+  })
+
+  it('so does a trash, and a move between drives', async () => {
+    const t = world()
+    await t.emit(DRIVE.fileTrashed, forged(DRIVE.fileTrashed))
+    expect(t.docs.docs.get('D')!.deleted).toBe(false)
+    expect(t.stack.sent).toEqual([expect.objectContaining({ op: 'restore', fileId: 'p' })])
+    await t.emit(DRIVE.fileMoved, forged(DRIVE.fileMoved, { from: { id: 'p', instance: OWEN, dir_id: 'a', drive_id: 'other' }, updated_at: at(2) }))
+    expect(grantsOf(t, 'D')).toHaveLength(0)
+  })
+
+  it('a copy whose e-mail is not the one of the account of its instance is not made, and the file goes to the trash', async () => {
+    const t = world()
+    await t.emit(DRIVE.fileCopied, forged(DRIVE.fileCopied, { metadata: { externalId: 'D', externalCopyOf: 'o' } }))
+    expect(t.docs.copies.size).toBe(0)
+    expect(t.stack.sent).toEqual([expect.objectContaining({ op: 'trash', fileId: 'p' })])
+  })
+
+  it('the client sends the instance of the author with her e-mail', async () => {
+    const bodies: Record<string, unknown>[] = []
+    const docs = createDocsClient({ baseUrl: 'http://docs', token: 't', fetch: (async (_url: string, init: { body: string }) => (bodies.push(JSON.parse(init.body)), new Response('{"id":"c","created":true}', { status: 200 }))) as unknown as typeof globalThis.fetch })
+    await docs.applyGesture('D', { field: 'title', asOf: at(1), authorEmail: 'bob@example.net', authorInstance: 'bob.example.net', title: 'T' })
+    await docs.copy('D', { key: 'k', sub: 'owen', authorEmail: 'bob@example.net', authorInstance: 'bob.example.net', title: 'T' })
+    expect(bodies.map((b) => b['author_instance'])).toEqual(['bob.example.net', 'bob.example.net'])
   })
 })

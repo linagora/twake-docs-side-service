@@ -52,6 +52,9 @@ export const driveRoutes = (deps: {
 
   const own = (f: FileData) => f.written_by === options.app
 
+  /** The member who did the gesture, as Docs identifies her: her e-mail on her instance, never the e-mail alone */
+  const authorOf = (f: FileData) => (f.author ? { authorEmail: f.author.email, authorInstance: f.author.instance } : {})
+
   const roleOf = async (sub: string, docId: string) => {
     try {
       return (await docs.getDocument(sub, docId)).userRole
@@ -128,7 +131,27 @@ export const driveRoutes = (deps: {
       return null
     }
     const title = titleOf(f.name, options.suffix)
-    const copy = await docs.copy(externalId, { key, sub, title })
+    // Docs makes the copy in the name of the author when there is one: her rights, her document
+    let copy: { id: string; created: boolean } | null
+    try {
+      copy = await docs.copy(externalId, { key, sub, title, ...authorOf(f) })
+    } catch (err) {
+      const refused = (branch: string) => {
+        logger.warn({ fileId: f.id, externalId, branch }, 'Docs refused the copy: the file goes to the trash')
+        return pointers.send([{ op: 'trash', instance: f.instance, externalId, fileId: f.id }]).then(() => null)
+      }
+      if (!(f.author && err instanceof DocsError)) throw err
+      if (err.status === 403) return refused('forbidden')
+      if (!(err.status === 404 && err.reason === 'no_user')) throw err
+      // Docs has no account for her instance. The copy is made in the name of the owner of the source, and only when
+      // the drive of the file already holds a grant on the source and the copy lands in that same drive.
+      if (!f.drive_id) return refused('no_account_no_drive')
+      if (!(await driveHolds(externalId, f.drive_id))) return refused('no_account_no_grant')
+      const owner = (await documentOf(docs, externalId))?.owners.find((o) => o.sub)?.sub
+      if (!owner) return refused('no_account_no_owner')
+      logger.warn({ fileId: f.id, externalId, drive: f.drive_id, branch: 'no_account_owner_fallback' }, 'no Docs account for the author: the copy is made in the name of the owner of the source')
+      copy = await docs.copy(externalId, { key, sub: owner, title })
+    }
     if (!copy) {
       // Marked for good, it would open a document that is gone
       logger.warn({ fileId: f.id, externalId }, 'a copy of a document that is gone: the file is removed')
@@ -189,8 +212,8 @@ export const driveRoutes = (deps: {
       const stripped = title.replace(/ \(\d{1,2}\)$/, '')
       const comparable = f.from?.name !== undefined && stripped === titleOf(f.from.name, options.suffix) ? stripped : title
       if (!info || comparable === info.title) return
-      if (f.actor) {
-        const done = await docs.applyGesture(externalId, { field: 'title', asOf: f.updated_at, sub: f.actor.sub, title })
+      if (f.actor || f.author) {
+        const done = await docs.applyGesture(externalId, { field: 'title', asOf: f.updated_at, sub: f.actor?.sub, ...authorOf(f), title })
         if (done === 'gone') logger.info({ externalId }, 'the title of a document that is gone')
         if (done !== 'forbidden') return // document.updated renames every pointer
       }
@@ -216,7 +239,7 @@ export const driveRoutes = (deps: {
             field: 'move',
             asOf: f.updated_at,
             sub: f.actor?.sub,
-            authorEmail: f.author?.email,
+            ...authorOf(f),
             left: left ?? undefined,
             arrived: arrived ? { source_id: arrived, owner_instance: f.instance, name: f.drive_name || arrived } : undefined
           })
@@ -239,14 +262,16 @@ export const driveRoutes = (deps: {
     // Only the owner trashes a document (T1); anyone else gets the pointer back (T3, T7)
     [DRIVE.fileTrashed]: withGesture(async (f, externalId) => {
       const restore = () => pointers.send([{ op: 'restore', instance: f.instance, externalId, fileId: f.id }])
-      if (!f.actor || meta(f, 'externalRole') !== 'owner') return restore()
-      const done = await docs.applyGesture(externalId, { field: 'trash', asOf: f.updated_at, sub: f.actor.sub })
+      // With an author Docs judges her; else the role the pointer carries is the owner's
+      if (!f.actor && !f.author) return restore()
+      if (!f.author && meta(f, 'externalRole') !== 'owner') return restore()
+      const done = await docs.applyGesture(externalId, { field: 'trash', asOf: f.updated_at, sub: f.actor?.sub, ...authorOf(f) })
       if (done === 'forbidden') await restore()
       if (done === 'gone') logger.info({ externalId }, 'the trash of a document that is gone')
     }),
     [DRIVE.fileRestored]: withGesture(async (f, externalId) => {
-      if (!f.actor) return
-      const done = await docs.applyGesture(externalId, { field: 'restore', asOf: f.updated_at, sub: f.actor.sub })
+      if (!f.actor && !f.author) return
+      const done = await docs.applyGesture(externalId, { field: 'restore', asOf: f.updated_at, sub: f.actor?.sub, ...authorOf(f) })
       if (done === 'forbidden') logger.warn({ externalId }, 'Docs refused the restore')
     }),
     // Nothing is kept: a destroyed pointer is simply gone

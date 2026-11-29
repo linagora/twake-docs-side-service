@@ -147,7 +147,7 @@ export const createDocsClient = (options: {
 
     async applyGesture(documentId, gesture) {
       try {
-        await call('POST', admin(`/documents/${encodeURIComponent(documentId)}/gestures/apply/`), { field: gesture.field, as_of: gesture.asOf, sub: gesture.sub, author_email: gesture.authorEmail, title: gesture.title, left: gesture.left, arrived: gesture.arrived })
+        await call('POST', admin(`/documents/${encodeURIComponent(documentId)}/gestures/apply/`), { field: gesture.field, as_of: gesture.asOf, sub: gesture.sub, author_email: gesture.authorEmail, author_instance: gesture.authorInstance, title: gesture.title, left: gesture.left, arrived: gesture.arrived })
         return 'applied'
       } catch (err) {
         if (err instanceof DocsError) {
@@ -162,7 +162,13 @@ export const createDocsClient = (options: {
     },
     async copy(documentId, copy) {
       try {
-        return await call<{ id: string; created: boolean }>('POST', admin(`/documents/${encodeURIComponent(documentId)}/copies/`), copy)
+        return await call<{ id: string; created: boolean }>('POST', admin(`/documents/${encodeURIComponent(documentId)}/copies/`), {
+          key: copy.key,
+          sub: copy.sub,
+          title: copy.title,
+          author_email: copy.authorEmail,
+          author_instance: copy.authorInstance
+        })
       } catch (err) {
         // A person Docs does not know yet (no_user) is retried: user.created may come next
         if (err instanceof DocsError && err.status === 404 && err.reason === 'no_document') return null
