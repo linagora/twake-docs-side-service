@@ -18,6 +18,8 @@ const file = z.object({
   actor: z.object({ sub: z.string().min(1), email: z.string().optional() }).optional(),
   drive_id: z.string().optional(),
   drive_name: z.string().optional(),
+  /** The member of the drive of the owner who wrote, absent when it is the owner herself or the service */
+  author: z.object({ instance: z.string(), email: z.string().min(1) }).optional(),
   updated_at: z.iso.datetime({ offset: true }).optional(),
   from: z
     .object({ id: z.string(), instance: z.string(), dir_id: z.string().optional(), drive_id: z.string().optional(), name: z.string().optional() })
@@ -83,6 +85,13 @@ export const driveRoutes = (deps: {
    * organization instance), when the drive concerned already holds a grant on it.
    */
   const mayGrant = async (f: FileEvent, externalId: string, viaDrive: string | null): Promise<boolean> => {
+    // The stack names as `actor` the owner of the instance, and as `author` the member of her drive who wrote: it is
+    // the author's right on the source that counts. Docs knows her by e-mail, in the people of the document.
+    if (f.author) {
+      const email = f.author.email.toLowerCase()
+      const info = await documentOf(docs, externalId)
+      return !!info && [...info.owners, ...info.accessors].some((p) => p.email?.toLowerCase() === email)
+    }
     if (f.actor) return (await roleOf(f.actor.sub, externalId)) !== null
     if (!viaDrive) return false
     const info = await documentOf(docs, externalId)
@@ -190,7 +199,7 @@ export const driveRoutes = (deps: {
       if (left === arrived) return // within a drive or a Drive: nothing changes in Docs (S15)
       // Without a person (an organization instance) nobody's right is known: the drive left must already hold a grant
       // on the document, else a forged pointer could take any document into a drive
-      const unproven = !f.actor && arrived !== null && !(await mayGrant(f, externalId, left))
+      const unproven = (!f.actor || !!f.author) && arrived !== null && !(await mayGrant(f, externalId, left))
       if (unproven) logger.warn({ fileId: f.id, externalId }, 'a move into a drive of a document the drive left does not hold: refused')
       // One call to Docs: the date, the right of the person (only an owner or an administrator takes a document
       // in or out of a shared drive, S11, S14), the grant of the drive left (S3, S12: grant.deleted brings its

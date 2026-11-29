@@ -53,13 +53,38 @@ describe('a forged pointer does not give a drive a document it cannot read (B1)'
     expect(t.stack.sent).toEqual([expect.objectContaining({ op: 'remove', instance: ACME, fileId: 'forged-copy' })])
   })
 
-  it('a copy by a person who cannot read the source is refused too', async () => {
+  // B2C: the actor of an event is the owner of the instance, Owen, who can read the document; the author is the member who wrote
+  const familyCopy = (t: ReturnType<typeof setup>, member: string) => {
+    t.docs.addUser('owen', 'owen@example.net')
+    t.docs.addDoc('SECRET', 'Secret', { accesses: { alice: 'owner', owen: 'reader', bob: 'reader' } })
+    return t.emit(DRIVE.fileCopied, {
+      id: 'copy',
+      instance: 'owen.example.net',
+      name: 'x.docs-note',
+      metadata: { externalId: 'SECRET', externalCopyOf: 'orig' },
+      actor: { sub: 'owen' },
+      author: { instance: `${member}.example.net`, email: `${member}@example.net` },
+      drive_id: 'family',
+      drive_name: 'Famille',
+      written_by: 'drive',
+      updated_at: at(1)
+    })
+  }
+
+  it('a member of the drive of Owen who can read the source gets the copy', async () => {
     const t = setup()
-    t.docs.addDoc('SECRET', 'Secret', { accesses: { alice: 'owner' } })
-    await t.emit(DRIVE.fileCopied, { id: 'forged-copy', instance: ACME, name: 'x.docs-note', metadata: { externalId: 'SECRET', externalCopyOf: 'forged' }, actor: { sub: 'mallory' }, drive_id: 'team', written_by: 'drive', updated_at: at(1) })
+    await familyCopy(t, 'bob')
+    const copy = [...t.docs.docs.keys()].find((id) => id.startsWith('SECRET-copy'))!
+    expect(copy).toBeDefined()
+    expect(grantsOf(t, copy).map((g) => g.source_id)).toEqual(['family'])
+  })
+
+  it('a member of the drive of Owen who cannot read the source gets nothing, though Owen can, and the file goes', async () => {
+    const t = setup()
+    await familyCopy(t, 'mallory')
     expect(t.docs.copies.size).toBe(0)
     expect(t.docs.grantsById.size).toBe(0)
-    expect(t.stack.sent).toEqual([expect.objectContaining({ op: 'remove', fileId: 'forged-copy' })])
+    expect(t.stack.sent).toEqual([expect.objectContaining({ op: 'remove', fileId: 'copy' })])
   })
 
   it('a copy the drive is entitled to is made: the source is in the drive, or the person reads it', async () => {
@@ -176,6 +201,30 @@ describe('names, titles and ids (C9, minors)', () => {
     expect(t.docs.docs.get('B')!.title).toBe('Budget')
     await rename('Budget (2026).docs-note', 'Budget.docs-note', 2)
     expect(t.docs.docs.get('B')!.title).toBe('Budget (2026)')
+    // The stack counts "(3)", "(12)": the suffix of a folder with many names. A year, or any longer number, is a title
+    await rename('Budget (3).docs-note', 'Budget (2026).docs-note', 3)
+    expect(t.docs.docs.get('B')!.title).toBe('Budget (3)')
+    await rename('Budget (12).docs-note', 'Budget (3).docs-note', 4)
+    expect(t.docs.docs.get('B')!.title).toBe('Budget (12)')
+    await rename('Budget (123).docs-note', 'Budget (12).docs-note', 5)
+    expect(t.docs.docs.get('B')!.title).toBe('Budget (123)')
+  })
+
+  it('a suffix counts for the stack only when the name before was the title without it', async () => {
+    const t = setup()
+    t.docs.addDoc('B', 'Budget', { accesses: { alice: 'owner' } })
+    const rename = (name: string, from: string | undefined, seconds: number) =>
+      t.emit(DRIVE.fileUpdated, { id: 'b', instance: ALICE, name, metadata: { externalId: 'B', externalRole: 'owner' }, actor: { sub: 'alice' }, written_by: 'drive', from: from ? { id: 'b', instance: ALICE, name: from } : undefined, updated_at: at(seconds) })
+    // Renamed from another name to "Plan (12)": that is what the person typed
+    await rename('Plan (12).docs-note', 'Old.docs-note', 1)
+    expect(t.docs.docs.get('B')!.title).toBe('Plan (12)')
+    // "Plan (12)" and "Plan" in the folder: the stack gives "Plan (12)" to a rename to "Plan", the title is "Plan"
+    t.docs.docs.get('B')!.title = 'Plan'
+    await rename('Plan (12).docs-note', 'Plan.docs-note', 2)
+    expect(t.docs.docs.get('B')!.title).toBe('Plan')
+    // Without the name before, nothing is known: the name is the title
+    await rename('Plan (7).docs-note', undefined, 3)
+    expect(t.docs.docs.get('B')!.title).toBe('Plan (7)')
   })
 
   it('an id that is not a safe id is refused, and a path is encoded', async () => {
