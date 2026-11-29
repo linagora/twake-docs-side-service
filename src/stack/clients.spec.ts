@@ -43,6 +43,20 @@ describe('the Docs client', () => {
     expect((await docs.document('doc-1')).grants[0]?.document_id).toBe('doc-1')
   })
 
+  it('dates a drive grant, so that Docs refuses it after a newer move', async () => {
+    const bodies: Record<string, unknown>[] = []
+    const docs = createDocsClient({
+      baseUrl: 'http://docs',
+      token: 't',
+      fetch: async (url, init) => {
+        bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>)
+        return String(url).endsWith('/documents/doc-1/grants/') ? json({ id: 'g1' }, 201) : json({}, 404)
+      }
+    })
+    await docs.ensureDriveGrant('doc-1', { sourceId: 'team', name: 'Team', ownerInstance: 'acme.example', role: 'editor', asOf: '2026-11-29T10:00:00.000Z' })
+    expect(bodies[0]).toMatchObject({ source_kind: 'shared_drive', source_id: 'team', as_of: '2026-11-29T10:00:00.000Z' })
+  })
+
   it('applies a gesture in one call, and tells a missing document from a missing route', async () => {
     const calls: { url: string; body: unknown }[] = []
     const docs = createDocsClient({
