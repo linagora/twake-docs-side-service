@@ -47,12 +47,12 @@ export const parse = <T>(schema: z.ZodType<T>, event: Incoming): T => {
 const people = (list: { sub: string | null; email: string | null; workplace_fqdn?: string | null }[]): Who[] =>
   list.map((p) => ({ sub: p.sub, email: p.email, instance: p.workplace_fqdn ?? null }))
 
-/** The document, or null when Docs no longer has it. */
-const documentOf = async (docs: Docs, id: string): Promise<DocumentInfo | null> => {
+/** The document, or null when Docs no longer has it: a 404 with a JSON body, not a page of a route it lacks. */
+export const documentOf = async (docs: Docs, id: string): Promise<DocumentInfo | null> => {
   try {
     return await docs.document(id)
   } catch (err) {
-    if (err instanceof DocsError && err.status === 404) return null
+    if (err instanceof DocsError && err.status === 404 && err.json) return null
     throw err
   }
 }
@@ -90,7 +90,7 @@ export const docsRoutes = (deps: {
     if (!info) return
     const items = [
       ...info.owners.filter((o) => o.workplace_fqdn).map((o) => ({ op, instance: o.workplace_fqdn!, externalId: id })),
-      ...drivePointers(info).map((g) => ({ op, instance: g.owner_instance!, externalId: id }))
+      ...drivePointers(info).map((g) => ({ op, instance: g.owner_instance!, externalId: id, scope: 'drive' as const }))
     ]
     await pointers.send(items)
     await pointers.reconcile(everyone(info, info.tree_accessors), id)
@@ -132,7 +132,7 @@ export const docsRoutes = (deps: {
       const info = await documentOf(docs, doc.id)
       if (!info) return
       const name = pointerName(info.title, options.suffix)
-      await pointers.send(drivePointers(info).map((g) => ({ op: 'ensure' as const, instance: g.owner_instance!, externalId: doc.id, name, onlyIfExists: true })))
+      await pointers.send(drivePointers(info).map((g) => ({ op: 'ensure' as const, instance: g.owner_instance!, externalId: doc.id, name, onlyIfExists: true, scope: 'drive' as const })))
       await pointers.reconcile(everyone(info, info.accessors), doc.id)
     },
     [DOCS.documentMoved]: async (event) => {

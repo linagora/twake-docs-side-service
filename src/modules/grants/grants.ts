@@ -75,7 +75,8 @@ export const createGrants = (deps: { docs: Docs; stack: Stack; directory: Direct
 
   const driveState = async (state: DriveState) => {
     const members = state.members
-      .filter((m) => m.status === 'ready' && m.email)
+      // The owner of the drive is a member like the others: she sees its documents there
+      .filter((m) => (m.status === 'ready' || m.status === 'owner') && m.email)
       .map((m) => ({ email: m.email!.toLowerCase(), workplace_fqdn: hostOf(m.member), read_only: m.read_only ?? false }))
     // A member already holding a personal pointer sees the document in the drive now (S2)
     const alsoReconcile = members.map((m) => ({ sub: null, email: m.email, instance: m.workplace_fqdn }))

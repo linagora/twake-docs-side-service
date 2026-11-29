@@ -1,7 +1,8 @@
+import { DeadLetterError } from '@linagora/rabbitmq-client'
 import type { Logger } from 'pino'
 import { MalformedEventError, parseIncoming, type Incoming } from './envelope.ts'
 
-export type Outcome = 'handled' | 'unrouted' | 'dropped' | 'failed'
+export type Outcome = 'handled' | 'unrouted' | 'dead' | 'failed'
 
 export type Handler = (event: Incoming) => Promise<void>
 
@@ -26,9 +27,9 @@ export const createRouter = (
       event = parseIncoming(message, properties)
     } catch (err) {
       if (err instanceof MalformedEventError) {
-        logger.warn({ err: err.message }, 'malformed event dropped')
-        onOutcome(properties.routingKey, 'dropped')
-        return 'dropped'
+        logger.warn({ err: err.message }, 'malformed event sent to the dead letter queue')
+        onOutcome(properties.routingKey, 'dead')
+        throw new DeadLetterError(err.message, { cause: err })
       }
       throw err
     }
@@ -41,9 +42,9 @@ export const createRouter = (
       await handler(event)
     } catch (err) {
       if (err instanceof MalformedEventError) {
-        logger.warn({ type: event.type, err: err.message }, 'malformed event dropped')
-        onOutcome(event.type, 'dropped')
-        return 'dropped'
+        logger.warn({ type: event.type, err: err.message }, 'malformed event sent to the dead letter queue')
+        onOutcome(event.type, 'dead')
+        throw new DeadLetterError(err.message, { cause: err })
       }
       onOutcome(event.type, 'failed')
       throw err

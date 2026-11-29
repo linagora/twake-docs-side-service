@@ -56,7 +56,8 @@ export const createDirectory = (options: {
       for (let page = 1; ; page++) {
         const url = `${ldap}/v1/organizations/${encodeURIComponent(org)}/groups/${encodeURIComponent(groupId)}/members?limit=1000&page=${page}`
         const res = await get<MembersPage>(url, options.ldapRestToken)
-        if (!res) return members
+        // A missing group is not an empty one: a wrong URL would empty every grant of every group
+        if (!res) throw new DirectoryError(404, `GET members of ${org}/${groupId}: 404`)
         for (const m of res.members) {
           const email = first(m.mail)
           if (email) members.push({ email: email.toLowerCase(), sub: m.uid ?? null, workplaceFqdn: m.workplaceFqdn ?? null })

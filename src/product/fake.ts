@@ -148,7 +148,7 @@ export class FakeDocs implements Docs {
 
   async document(id: string): Promise<DocumentInfo> {
     const doc = this.docs.get(id)
-    if (!doc) throw new DocsError(404, 'not found')
+    if (!doc) throw new DocsError(404, 'not found', undefined, true)
     const accessors = new Map<string, Person & { managed?: boolean }>()
     for (const d of this.chain(id)) for (const [sub, a] of d.accesses) accessors.set(sub, { ...this.person(sub), managed: a.managed })
     const owners = [...accessors.keys()].filter((sub) => this.roleOf(id, sub) === 'owner').map((sub) => this.person(sub))
@@ -254,8 +254,10 @@ export class FakeDocs implements Docs {
     return reports
   }
 
-  async ensureDriveGrant(docId: string, grant: { sourceId: string; name: string; ownerInstance: string; role: Role }) {
+  async ensureDriveGrant(docId: string, grant: { sourceId: string; name: string; ownerInstance: string; role: Role; asOf: string }) {
     this.calls.push(`driveGrant:${docId}:${grant.sourceId}`)
+    const moved = this.gestures.get(docId)?.move
+    if (moved && grant.asOf < moved) return null
     for (const g of this.grantsById.values()) if (g.document_id === docId && g.source_id === grant.sourceId) return { id: g.id }
     return { id: this.addGrant(docId, { source_kind: 'shared_drive', source_id: grant.sourceId, owner_instance: grant.ownerInstance, name: grant.name, role: grant.role }) }
   }
@@ -299,7 +301,8 @@ export class FakeDocs implements Docs {
   async applyGesture(documentId: string, g: Gesture): Promise<GestureResult> {
     this.calls.push(`gesture:${g.field}:${documentId}`)
     const doc = this.docs.get(documentId)
-    if (!doc || (g.sub && !this.people.has(g.sub))) return 'gone'
+    if (!doc) return 'gone'
+    if (g.sub && !this.people.has(g.sub)) throw new DocsError(404, 'no_user', 'no_user', true)
     const kept = g.field === 'restore' ? 'trash' : g.field
     const date = this.gestures.get(documentId)?.[kept]
     if (date && g.asOf < date) return 'stale'

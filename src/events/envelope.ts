@@ -6,7 +6,7 @@ export const cloudEvent = z.object({
   id: z.string().min(1),
   source: z.string().min(1),
   type: z.string().min(1),
-  time: z.string().optional(),
+  time: z.iso.datetime({ offset: true }).optional(),
   twakeorg: z.string().optional(),
   twakeactor: z.string().optional(),
   data: z.unknown()
@@ -37,6 +37,13 @@ export const parseIncoming = (
   const asEvent = cloudEvent.safeParse(message)
   if (asEvent.success) {
     const e = asEvent.data
+    // The handler is chosen by the type: it must be the one the broker routed, from the exchange its family uses
+    if (e.type !== properties.routingKey) {
+      throw new MalformedEventError(`${properties.exchange}/${properties.routingKey}: the event says it is a ${e.type}`)
+    }
+    if (/^com\.twake\.(docs|drive)\./.test(e.type) && properties.exchange !== 'activity') {
+      throw new MalformedEventError(`${properties.exchange}/${properties.routingKey}: an activity event on another exchange`)
+    }
     return { source: e.source, id: e.id, type: e.type, payload: e.data, actor: e.twakeactor, time: e.time }
   }
   if (!properties.messageId) {

@@ -170,7 +170,7 @@ describe('stories, without a database', () => {
     t.stack.addDrive(ACME, { id: 'team', name: 'Équipe', rootIds: ['root'], members: [{ instance: BOB, email: 'bob@example.net', readOnly: false, status: 'ready' }] })
     t.stack.put(ACME, { externalId: 'S', name: 'S.docs-note', dirId: 'root', driveId: 'team' })
     // The pointer arrives in the drive: Drive moved it, the stack tells it
-    await t.emit(DRIVE.fileMoved, { id: t.stack.pointerOf(ACME, 'S')!.fileId, instance: ACME, name: 'S.docs-note', metadata: { externalId: 'S' }, drive_id: 'team', drive_name: 'Équipe', from: { id: 'x', instance: ALICE, dir_id: 'd', drive_id: '' } })
+    await t.emit(DRIVE.fileMoved, { id: t.stack.pointerOf(ACME, 'S')!.fileId, instance: ACME, name: 'S.docs-note', metadata: { externalId: 'S' }, drive_id: 'team', drive_name: 'Équipe', actor: { sub: 'alice' }, from: { id: 'x', instance: ALICE, dir_id: 'd', drive_id: '' } })
     expect(t.docs.grantsById.size).toBe(1)
     const [grant] = await t.docs.grants()
     expect(grant!.name).toBe('Équipe')
@@ -205,6 +205,56 @@ describe('stories, without a database', () => {
     // They see the document in the drive: no pointer of their own
     expect(t.stack.names(BOB)).toEqual([])
     expect(t.stack.names(ERIN)).toEqual([])
+  })
+
+  it('the owner of a drive is a member of it: a document a member made there keeps its pointer in the drive, and she gets no second one', async () => {
+    // B2C: alice owns the drive "Famille", bob created X in it
+    t.docs.addDoc('X', 'X', { accesses: { bob: 'owner' } })
+    t.stack.addDrive(ALICE, {
+      id: 'family',
+      name: 'Famille',
+      rootIds: ['root'],
+      members: [
+        { instance: ALICE, email: 'alice@example.net', readOnly: false, status: 'owner' },
+        { instance: BOB, email: 'bob@example.net', readOnly: false, status: 'ready' }
+      ]
+    })
+    const pointer = t.stack.put(ALICE, { externalId: 'X', name: 'X.docs-note', dirId: 'root', driveId: 'family', role: 'editor' })
+    const grantId = t.docs.addGrant('X', { source_kind: 'shared_drive', source_id: 'family', owner_instance: ALICE, role: 'editor' })
+    await t.emit(DOCS.grantCreated, { document_id: 'X', grant_id: grantId, source_kind: 'shared_drive', source_id: 'family', owner_instance: ALICE, role: 'editor' })
+    await t.answer()
+    expect(t.docs.grantsById.get(grantId)!.members.get('alice@example.net')).toMatchObject({ removed: false })
+    expect(t.stack.files.get(ALICE)!.size).toBe(1)
+
+    // bob shares X with alice, then takes her access back: the pointer of the drive stays, and none is made for her
+    t.docs.docs.get('X')!.accesses.set('alice', { role: 'reader', managed: false })
+    await t.emit(DOCS.accessCreated, access('X', 'alice'))
+    expect(t.stack.files.get(ALICE)!.size).toBe(1)
+    t.docs.docs.get('X')!.accesses.delete('alice')
+    await t.emit(DOCS.accessDeleted, access('X', 'alice'))
+    await t.resync.run()
+    expect(t.stack.files.get(ALICE)!.get(pointer.fileId)).toMatchObject({ name: 'X.docs-note', role: 'editor', driveId: 'family' })
+    expect(t.stack.files.get(ALICE)!.size).toBe(1)
+
+    // What Docs says about the document reaches the pointer of the drive, as a command on the drive
+    t.docs.docs.get('X')!.title = 'Renamed'
+    await t.emit(DOCS.documentUpdated, { id: 'X', title: 'Renamed' })
+    await t.emit(DOCS.documentTrashed, { id: 'X' })
+    expect(t.stack.files.get(ALICE)!.get(pointer.fileId)).toMatchObject({ name: 'Renamed.docs-note', trashed: true })
+    const driveCommands = t.stack.sent.filter((it) => it.op !== 'sync' && it.instance === ALICE && (it.op === 'trash' || it.onlyIfExists))
+    expect(driveCommands.length).toBeGreaterThan(0)
+    expect(driveCommands.every((it) => it.op !== 'sync' && it.scope === 'drive')).toBe(true)
+  })
+
+  it('a folder moved out of a drive gives one move per pointer, with no actor, and each document loses the grant', async () => {
+    for (const doc of ['H1', 'H2']) {
+      t.docs.addDoc(doc, doc, { accesses: { alice: 'owner' } })
+      t.docs.addGrant(doc, { source_kind: 'shared_drive', source_id: 'team', owner_instance: ACME, role: 'editor' })
+    }
+    for (const doc of ['H1', 'H2']) {
+      await t.emit(DRIVE.fileMoved, { id: `file-${doc}`, instance: ACME, name: `${doc}.docs-note`, metadata: { externalId: doc }, from: { id: `file-${doc}`, instance: ACME, dir_id: 'rh', drive_id: 'team' } })
+    }
+    expect(t.docs.grantsById.size).toBe(0)
   })
 
   it('the night asks once for a drive holding several documents', async () => {
@@ -365,6 +415,7 @@ describe('stories, without a database', () => {
 
   it('a copy made on an organization instance is made for an owner of the source, in the drive', async () => {
     t.docs.addDoc('M', 'M', { accesses: { alice: 'owner' } })
+    t.docs.addGrant('M', { source_kind: 'shared_drive', source_id: 'team', owner_instance: ACME, role: 'editor' })
     t.stack.addDrive(ACME, { id: 'team', name: 'Équipe', rootIds: ['root'], members: [] })
     const original = t.stack.put(ACME, { externalId: 'M', name: 'M.docs-note', role: 'editor', dirId: 'root', driveId: 'team' })
     const copy = t.stack.copyFile(ACME, original.fileId, 'M (copie).docs-note')
@@ -374,17 +425,18 @@ describe('stories, without a database', () => {
     expect(t.docs.roleOf(copies[0]!, 'alice')).toBe('owner')
     expect(t.stack.pointerOf(ACME, copies[0]!)).toMatchObject({ fileId: copy.fileId })
     expect([...t.docs.grantsById.values()].filter((g) => g.document_id === copies[0] && g.source_id === 'team')).toHaveLength(1)
-    // The original is intact: its title, its pointer, no grant
+    // The original is intact: its title, its pointer, its one grant
     expect(t.docs.docs.get('M')!.title).toBe('M')
     expect(t.stack.pointerOf(ACME, 'M')!.fileId).toBe(original.fileId)
-    expect([...t.docs.grantsById.values()].filter((g) => g.document_id === 'M')).toHaveLength(0)
+    expect([...t.docs.grantsById.values()].filter((g) => g.document_id === 'M')).toHaveLength(1)
   })
 
   it('a copy of a document nobody owns is removed, it would open the original', async () => {
     t.docs.addDoc('M', 'M')
+    t.docs.addGrant('M', { source_kind: 'shared_drive', source_id: 'team', owner_instance: ACME, role: 'editor' })
     const original = t.stack.put(ACME, { externalId: 'M', name: 'M.docs-note' })
     const copy = t.stack.copyFile(ACME, original.fileId, 'M (copie).docs-note')
-    await t.emit(DRIVE.fileCopied, { id: copy.fileId, instance: ACME, name: copy.name, metadata: { externalId: 'M', externalCopyOf: original.fileId }, written_by: 'drive' })
+    await t.emit(DRIVE.fileCopied, { id: copy.fileId, instance: ACME, name: copy.name, metadata: { externalId: 'M', externalCopyOf: original.fileId }, drive_id: 'team', written_by: 'drive' })
     expect(t.stack.files.get(ACME)!.has(copy.fileId)).toBe(false)
     expect(t.stack.files.get(ACME)!.has(original.fileId)).toBe(true)
     expect([...t.docs.docs.keys()].filter((id) => id.startsWith('M-copy'))).toHaveLength(0)
@@ -567,7 +619,8 @@ describe('batches and the resynchronisation', () => {
     await t.emit(DOCS.grantCreated, { document_id: 'G', grant_id: grantId, source_kind: 'group', source_id: 'rh', organization_id: 'acme', external_id: 'rh', role: 'reader' })
     for (const instance of [BOB, ERIN, 'frank.example.net']) expect(t.stack.names(instance)).toEqual(['G.docs-note'])
     expect(t.stack.batches).toBeGreaterThanOrEqual(2)
-    expect(t.docs.calls.filter((c) => c.startsWith('entryPoints:')).length).toBe(2)
+    // Two batches of people, each read twice: the second time just before the commands are published
+    expect(t.docs.calls.filter((c) => c.startsWith('entryPoints:')).length).toBe(4)
   })
 
   it('the sync keeps a pointer written after its read, and leaves the pointers of a drive the person owns', async () => {

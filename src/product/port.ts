@@ -115,7 +115,8 @@ export interface Docs {
   /** Admin: members added to or removed from every grant of a source, at the time of the event */
   postGrantMembers(source: { kind: string; id: string }, change: { add: Member[]; remove: Member[] }, at: string): Promise<MembersReport[]>
   /** Admin: the grant of a shared drive on a document, created if missing */
-  ensureDriveGrant(docId: string, grant: { sourceId: string; name: string; ownerInstance: string; role: Role }): Promise<{ id: string }>
+  /** Dated by the event: null when the document has been moved since (409) */
+  ensureDriveGrant(docId: string, grant: { sourceId: string; name: string; ownerInstance: string; role: Role; asOf: string }): Promise<{ id: string } | null>
   deleteGrant(docId: string, grantId: string): Promise<void>
   ensureUser(user: { sub: string; email: string; workplaceFqdn?: string; organizationId?: string }): Promise<{ id: string; created: boolean }>
   putUserSettings(settings: { email: string; language?: string | null; timezone?: string | null; updatedAt?: string }): Promise<{ applied: boolean }>

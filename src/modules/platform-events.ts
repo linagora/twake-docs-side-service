@@ -94,19 +94,14 @@ export const platformRoutes = (deps: {
     if (!m.drive || !m.owner) return
     const source = { kind: 'shared_drive', id: m.sharing_id }
     const at = timeOf(undefined, event)
-    if (!m.member) {
-      // The whole drive revoked: its grants lose every member
-      for (const g of await docs.grants(source)) {
-        try {
-          await pointers.reconcile(touched([await docs.putGrantMembers(g.id, [], at)]), g.document_id)
-        } catch (err) {
-          if (!(err instanceof DocsError) || (err.status !== 409 && err.status !== 404)) throw err
-        }
-      }
-      return
-    }
     if (!m.email) {
       logger.warn({ sharingId: m.sharing_id }, 'a drive member without e-mail: skipped')
+      return
+    }
+    if (!m.member) {
+      // A person invited by e-mail who has not accepted has no instance yet: only she goes. The stack revokes a
+      // drive member by member, so an event without an instance never means the whole drive.
+      await changeMembers(source, { add: [], remove: [{ email: m.email.toLowerCase() }] }, at)
       return
     }
     const member: Member = { email: m.email.toLowerCase(), workplace_fqdn: hostOf(m.member), read_only: m.read_only ?? false }
@@ -120,7 +115,16 @@ export const platformRoutes = (deps: {
     [PLATFORM.userCreated]: async (event) => {
       const u = parse(userCreated, event)
       const sub = u.sub ?? u.twakeId
-      await docs.ensureUser({ sub, email: u.internalEmail, workplaceFqdn: u.workplaceFqdn, organizationId: u.organizationId })
+      try {
+        await docs.ensureUser({ sub, email: u.internalEmail, workplaceFqdn: u.workplaceFqdn, organizationId: u.organizationId })
+      } catch (err) {
+        // The e-mail is another person's: no retry will change that
+        if (err instanceof DocsError && err.status === 409) {
+          logger.warn({ sub }, 'an account whose e-mail belongs to another person: skipped')
+          return
+        }
+        throw err
+      }
       await pointers.reconcile([{ sub, email: u.internalEmail, instance: u.workplaceFqdn }])
     },
     [PLATFORM.settingsUpdated]: async (event) => {

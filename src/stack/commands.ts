@@ -77,9 +77,13 @@ export class FakeStack implements Stack {
   }
 
   /** The file of a command: by fileId, else the pointer of the document, which is never a copy not taken in yet. */
-  private find(instance: string, fileId: string | undefined, externalId: string) {
+  private find(instance: string, fileId: string | undefined, externalId: string, scope?: 'personal' | 'drive') {
     if (fileId) return this.files.get(instance)?.get(fileId) ?? null
-    return this.all(instance).find((p) => p.externalId === externalId && !p.copyOf) ?? null
+    return (
+      this.all(instance).find(
+        (p) => p.externalId === externalId && !p.copyOf && (!scope || this.ownsDriveOf(instance, p) === (scope === 'drive'))
+      ) ?? null
+    )
   }
 
   pointerOf(instance: string, externalId: string) {
@@ -177,7 +181,7 @@ export class FakeStack implements Stack {
         return
       }
     }
-    const current = this.find(it.instance, it.fileId, it.externalId)
+    const current = this.find(it.instance, it.fileId, it.externalId, it.scope === 'drive' || it.member ? 'drive' : 'personal')
     if (current && current.asOf && it.asOf < current.asOf) return
     switch (it.op) {
       case 'ensure':

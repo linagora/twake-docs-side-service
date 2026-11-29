@@ -1,0 +1,285 @@
+import pino from 'pino'
+import { describe, expect, it } from 'vitest'
+import { createDirectory, DirectoryError, FakeDirectory } from '../directory/directory.ts'
+import type { Incoming } from '../events/envelope.ts'
+import type { Handler } from '../events/router.ts'
+import { DOCS, DRIVE, PLATFORM } from '../events/topology.ts'
+import { createDocsClient } from '../product/api.ts'
+import { FakeDocs } from '../product/fake.ts'
+import { DocsError } from '../product/port.ts'
+import { FakeStack } from '../stack/commands.ts'
+import { docsRoutes } from './docs-events.ts'
+import { driveRoutes } from './drive-events.ts'
+import { createGrants } from './grants/grants.ts'
+import { platformRoutes } from './platform-events.ts'
+import { createPointers } from './pointers/reconcile.ts'
+
+const logger = pino({ level: 'silent' })
+const options = { suffix: '.docs-note', mime: 'application/vnd.twake.docs', folder: 'Docs', app: 'docs-side-service', batchSize: 200 }
+const ACME = 'acme.example.net'
+const ALICE = 'alice.example.net'
+const BOB = 'bob.example.net'
+const at = (s: number) => new Date(Date.UTC(2026, 10, 1, 10, 0, s)).toISOString()
+
+const setup = () => {
+  const docs = new FakeDocs()
+  const stack = new FakeStack()
+  const directory = new FakeDirectory()
+  const pointers = createPointers({ docs, stack, directory, options, logger })
+  const grants = createGrants({ docs, stack, directory, pointers, logger })
+  const routes: Record<string, Handler> = {
+    ...docsRoutes({ docs, pointers, grants, options, logger }),
+    ...driveRoutes({ docs, pointers, options, logger }),
+    ...platformRoutes({ docs, pointers, grants, languageOverrides: {}, logger })
+  }
+  let n = 0
+  const emit = (type: string, payload: unknown) => {
+    const event: Incoming = { source: 'test', id: `e${n++}`, type, payload, time: new Date().toISOString() }
+    return routes[type]!(event)
+  }
+  for (const who of ['alice', 'bob', 'mallory', 'frank']) docs.addUser(who, `${who}@example.net`)
+  return { docs, stack, directory, pointers, emit }
+}
+
+const grantsOf = (t: ReturnType<typeof setup>, doc: string) => [...t.docs.grantsById.values()].filter((g) => g.document_id === doc)
+
+describe('a forged pointer does not give a drive a document it cannot read (B1)', () => {
+  it('a copy without actor of a document the drive holds no grant on is refused, and the file goes', async () => {
+    const t = setup()
+    t.docs.addDoc('SECRET', 'Secret', { accesses: { alice: 'owner' } })
+    await t.emit(DRIVE.fileCopied, { id: 'forged-copy', instance: ACME, name: 'x.docs-note', metadata: { externalId: 'SECRET', externalCopyOf: 'forged' }, drive_id: 'team', drive_name: 'Team', written_by: 'drive', updated_at: at(1) })
+    expect([...t.docs.docs.keys()].filter((id) => id.startsWith('SECRET-copy'))).toEqual([])
+    expect(t.docs.grantsById.size).toBe(0)
+    expect(t.stack.sent).toEqual([expect.objectContaining({ op: 'remove', instance: ACME, fileId: 'forged-copy' })])
+  })
+
+  it('a copy by a person who cannot read the source is refused too', async () => {
+    const t = setup()
+    t.docs.addDoc('SECRET', 'Secret', { accesses: { alice: 'owner' } })
+    await t.emit(DRIVE.fileCopied, { id: 'forged-copy', instance: ACME, name: 'x.docs-note', metadata: { externalId: 'SECRET', externalCopyOf: 'forged' }, actor: { sub: 'mallory' }, drive_id: 'team', written_by: 'drive', updated_at: at(1) })
+    expect(t.docs.copies.size).toBe(0)
+    expect(t.docs.grantsById.size).toBe(0)
+    expect(t.stack.sent).toEqual([expect.objectContaining({ op: 'remove', fileId: 'forged-copy' })])
+  })
+
+  it('a copy the drive is entitled to is made: the source is in the drive, or the person reads it', async () => {
+    const t = setup()
+    t.docs.addDoc('IN', 'In', { accesses: { alice: 'owner' } })
+    t.docs.addGrant('IN', { source_kind: 'shared_drive', source_id: 'team', owner_instance: ACME, role: 'editor' })
+    await t.emit(DRIVE.fileCopied, { id: 'c1', instance: ACME, name: 'In (copie).docs-note', metadata: { externalId: 'IN', externalCopyOf: 'o' }, drive_id: 'team', drive_name: 'Team', written_by: 'drive', updated_at: at(1) })
+    const copy = [...t.docs.docs.keys()].find((id) => id.startsWith('IN-copy'))!
+    expect(grantsOf(t, copy).map((g) => g.source_id)).toEqual(['team'])
+    t.docs.addDoc('MINE', 'Mine', { accesses: { alice: 'owner' } })
+    await t.emit(DRIVE.fileCopied, { id: 'c2', instance: ALICE, name: 'Mine (copie).docs-note', metadata: { externalId: 'MINE', externalCopyOf: 'o' }, actor: { sub: 'alice' }, written_by: 'drive', updated_at: at(1) })
+    expect([...t.docs.docs.keys()].filter((id) => id.startsWith('MINE-copy'))).toHaveLength(1)
+  })
+
+  it('a move without actor between two drives is refused when the drive left holds no grant on the document', async () => {
+    const t = setup()
+    t.docs.addDoc('SECRET', 'Secret', { accesses: { alice: 'owner' } })
+    await t.emit(DRIVE.fileMoved, { id: 'f', instance: ACME, name: 'x.docs-note', metadata: { externalId: 'SECRET' }, drive_id: 'team', drive_name: 'Team', from: { id: 'f', instance: ACME, dir_id: 'a-root', drive_id: 'other' }, updated_at: at(1) })
+    expect(grantsOf(t, 'SECRET')).toHaveLength(0)
+  })
+
+  it('a move without actor is made when the drive left holds a grant on the document', async () => {
+    const t = setup()
+    t.docs.addDoc('D', 'D', { accesses: { alice: 'owner' } })
+    t.docs.addGrant('D', { source_kind: 'shared_drive', source_id: 'other', owner_instance: ACME, role: 'editor' })
+    await t.emit(DRIVE.fileMoved, { id: 'f', instance: ACME, name: 'D.docs-note', metadata: { externalId: 'D' }, drive_id: 'team', drive_name: 'Team', from: { id: 'f', instance: ACME, dir_id: 'a-root', drive_id: 'other' }, updated_at: at(1) })
+    expect(grantsOf(t, 'D').map((g) => g.source_id)).toEqual(['team'])
+  })
+})
+
+describe('the members of a drive (B2)', () => {
+  it('removing an invited person who never accepted (no instance) takes only her away', async () => {
+    const t = setup()
+    t.docs.addDoc('S', 'S', { accesses: { alice: 'owner' } })
+    const g = t.docs.addGrant('S', { source_kind: 'shared_drive', source_id: 'team', owner_instance: ACME, role: 'editor' })
+    await t.docs.putGrantMembers(g, [{ email: 'bob@example.net', workplace_fqdn: BOB }, { email: 'frank@example.net' }], at(0))
+    expect(t.docs.roleOf('S', 'frank')).toBe('editor')
+    await t.emit(DRIVE.memberRemoved, { sharing_id: 'team', instance: ACME, owner: true, drive: true, email: 'frank@example.net', read_only: false, status: 'revoked', file_ids: [] })
+    expect(t.docs.roleOf('S', 'bob')).toBe('editor')
+    expect(t.docs.roleOf('S', 'frank')).toBe(null)
+  })
+
+  it('a member event with neither instance nor e-mail is ignored', async () => {
+    const t = setup()
+    t.docs.addDoc('S', 'S', { accesses: { alice: 'owner' } })
+    const g = t.docs.addGrant('S', { source_kind: 'shared_drive', source_id: 'team', owner_instance: ACME, role: 'editor' })
+    await t.docs.putGrantMembers(g, [{ email: 'bob@example.net', workplace_fqdn: BOB }], at(0))
+    await t.emit(DRIVE.memberRemoved, { sharing_id: 'team', instance: ACME, owner: true, drive: true, status: 'revoked' })
+    expect(t.docs.roleOf('S', 'bob')).toBe('editor')
+  })
+
+  it('a member whose status is not ready loses her access', async () => {
+    const t = setup()
+    t.docs.addDoc('S', 'S', { accesses: { alice: 'owner' } })
+    const g = t.docs.addGrant('S', { source_kind: 'shared_drive', source_id: 'team', owner_instance: ACME, role: 'editor' })
+    await t.docs.putGrantMembers(g, [{ email: 'bob@example.net', workplace_fqdn: BOB }], at(0))
+    await t.emit(DRIVE.memberUpdated, { sharing_id: 'team', instance: ACME, owner: true, drive: true, member: `https://${BOB}`, email: 'bob@example.net', status: 'revoked' })
+    expect(t.docs.roleOf('S', 'bob')).toBe(null)
+  })
+})
+
+describe('a grant of a drive in late (C2)', () => {
+  it('a copy moved out of its drive before file.copied is handled does not get the grant of the drive it left', async () => {
+    const t = setup()
+    t.docs.addDoc('M', 'M', { accesses: { alice: 'owner' } })
+    t.docs.addGrant('M', { source_kind: 'shared_drive', source_id: 'team', owner_instance: ACME, role: 'editor' })
+    const base = { name: 'M (copie).docs-note', metadata: { externalId: 'M', externalRole: 'owner', externalCopyOf: 'orig' }, actor: { sub: 'alice' }, written_by: 'drive' }
+    await t.emit(DRIVE.fileMoved, { ...base, id: 'c-alice', instance: ALICE, from: { id: 'c', instance: ACME, dir_id: 'root', drive_id: 'team' }, updated_at: at(2) })
+    await t.emit(DRIVE.fileCopied, { ...base, id: 'c', instance: ACME, drive_id: 'team', drive_name: 'Team', updated_at: at(1) })
+    const copy = [...t.docs.docs.keys()].find((id) => id.startsWith('M-copy'))!
+    expect(grantsOf(t, copy)).toHaveLength(0)
+  })
+})
+
+describe('what Docs, ldap-rest and the stack answer (C5, C6)', () => {
+  it('a gesture by a person Docs does not know is an error, so that it is delivered again', async () => {
+    const t = setup()
+    t.docs.addDoc('D', 'D', { accesses: { alice: 'owner' } })
+    await expect(t.emit(DRIVE.fileTrashed, { id: 'f', instance: ALICE, name: 'D.docs-note', metadata: { externalId: 'D', externalRole: 'owner' }, actor: { sub: 'nobody' }, written_by: 'drive', updated_at: at(1) })).rejects.toBeInstanceOf(DocsError)
+  })
+
+  it('the client reads no_document as gone and no_user as an error', async () => {
+    const answer = (reason: string) => createDocsClient({ baseUrl: 'http://docs', token: 't', fetch: (async () => new Response(JSON.stringify({ applied: false, reason }), { status: 404 })) as typeof globalThis.fetch })
+    expect(await answer('no_document').applyGesture('D', { field: 'trash', asOf: at(1), sub: 'alice' })).toBe('gone')
+    await expect(answer('no_user').applyGesture('D', { field: 'trash', asOf: at(1), sub: 'nobody' })).rejects.toMatchObject({ status: 404, reason: 'no_user' })
+    await expect(answer('no_user').copy('D', { key: 'k', sub: 'nobody', title: 'T' })).rejects.toMatchObject({ reason: 'no_user' })
+  })
+
+  it('a 404 of ldap-rest is an error, not an empty group', async () => {
+    const fetch = (async () => new Response('<html>Not Found</html>', { status: 404 })) as typeof globalThis.fetch
+    const directory = createDirectory({ ldapRestUrl: 'http://ldap-without-prefix', ldapRestToken: 't', fetch })
+    await expect(directory.groupMembers('acme', 'rh')).rejects.toBeInstanceOf(DirectoryError)
+  })
+})
+
+describe('the instance of a person (C8)', () => {
+  it('the instance Docs knows comes first, and a person whose event names another one is skipped', async () => {
+    const t = setup()
+    t.docs.addDoc('A', 'A', { accesses: { alice: 'owner', bob: 'reader' } })
+    await t.pointers.reconcile([{ sub: null, email: 'bob@example.net', instance: 'carol.example.net' }])
+    expect(t.stack.sent.some((it) => it.instance === 'carol.example.net')).toBe(false)
+    await t.pointers.reconcile([{ sub: null, email: 'bob@example.net', instance: BOB }])
+    expect(t.stack.names(BOB)).toEqual(['A.docs-note'])
+  })
+})
+
+describe('names, titles and ids (C9, minors)', () => {
+  it('a rename that adds " (2026)" is applied, one that only carries the suffix of the stack is not', async () => {
+    const t = setup()
+    t.docs.addDoc('B', 'Budget', { accesses: { alice: 'owner' } })
+    const rename = (name: string, from: string | undefined, seconds: number) =>
+      t.emit(DRIVE.fileUpdated, { id: 'b', instance: ALICE, name, metadata: { externalId: 'B', externalRole: 'owner' }, actor: { sub: 'alice' }, written_by: 'drive', from: from ? { id: 'b', instance: ALICE, name: from } : undefined, updated_at: at(seconds) })
+    await rename('Budget (2).docs-note', 'Budget.docs-note', 1)
+    expect(t.docs.docs.get('B')!.title).toBe('Budget')
+    await rename('Budget (2026).docs-note', 'Budget.docs-note', 2)
+    expect(t.docs.docs.get('B')!.title).toBe('Budget (2026)')
+  })
+
+  it('an id that is not a safe id is refused, and a path is encoded', async () => {
+    const t = setup()
+    await expect(t.emit(DRIVE.fileTrashed, { id: 'f', instance: ALICE, name: 'x.docs-note', metadata: { externalId: '../users/?x=', externalRole: 'owner' }, actor: { sub: 'alice' }, written_by: 'drive', updated_at: at(1) })).resolves.toBeUndefined()
+    expect(t.docs.calls).toEqual([])
+    const urls: string[] = []
+    const docs = createDocsClient({ baseUrl: 'http://docs', token: 't', fetch: (async (url: string) => (urls.push(url), new Response('{"grants":[]}', { status: 200 }))) as unknown as typeof globalThis.fetch })
+    await docs.document('a/b?c')
+    expect(urls[0]).toBe('http://docs/twake/documents/a%2Fb%3Fc/')
+  })
+
+  it('an invalid date of an event is refused at the door', async () => {
+    const t = setup()
+    t.docs.addDoc('D', 'D', { accesses: { alice: 'owner' } })
+    await expect(t.emit(DRIVE.fileTrashed, { id: 'f', instance: ALICE, name: 'D.docs-note', metadata: { externalId: 'D', externalRole: 'owner' }, actor: { sub: 'alice' }, written_by: 'drive', updated_at: 'yesterday' })).rejects.toMatchObject({ name: 'MalformedEventError' })
+  })
+
+  it('an e-mail of another person for a new account is acknowledged, not delivered again', async () => {
+    const t = setup()
+    t.docs.ensureUser = async () => {
+      throw new DocsError(409, 'email of another person', undefined, true)
+    }
+    await expect(t.emit(PLATFORM.userCreated, { twakeId: 'zed', internalEmail: 'zed@example.net', workplaceFqdn: 'zed.example.net' })).resolves.toBeUndefined()
+  })
+})
+
+describe('the rules the first suite did not check', () => {
+  it('the write of the service itself is not taken for a gesture: a reader trash it wrote back loops nowhere', async () => {
+    const t = setup()
+    t.docs.addDoc('T', 'T', { accesses: { alice: 'owner', bob: 'reader' } })
+    const file = t.stack.put(BOB, { externalId: 'T', name: 'T.docs-note', role: 'reader', trashed: true })
+    await t.emit(DRIVE.fileTrashed, { id: file.fileId, instance: BOB, name: 'T.docs-note', metadata: { externalId: 'T', externalRole: 'reader' }, written_by: 'docs-side-service', actor: { sub: 'bob' }, updated_at: at(1) })
+    expect(t.stack.sent).toEqual([])
+    expect(t.docs.calls).toEqual([])
+    await t.emit(DRIVE.fileCreated, { id: 'x', instance: ACME, name: 'T.docs-note', metadata: { externalId: 'T' }, drive_id: 'team', written_by: 'docs-side-service' })
+    expect(grantsOf(t, 'T')).toHaveLength(1)
+    await t.emit(DRIVE.fileCreated, { id: 'y', instance: ACME, name: 'T.docs-note', metadata: { externalId: 'T' }, drive_id: 'team2', written_by: 'someone-else' })
+    expect(grantsOf(t, 'T')).toHaveLength(1)
+  })
+
+  it('the entry points are read before the time every command carries', async () => {
+    const t = setup()
+    t.docs.addDoc('A', 'A', { accesses: { alice: 'owner' } })
+    let lastRead = ''
+    const read = t.docs.entryPoints.bind(t.docs)
+    t.docs.entryPoints = async (people, within) => {
+      lastRead = new Date().toISOString()
+      await new Promise((resolve) => setTimeout(resolve, 15))
+      return read(people, within)
+    }
+    await t.pointers.reconcile([{ sub: 'alice' }])
+    expect(t.stack.sent.length).toBeGreaterThan(0)
+    for (const it of t.stack.sent) expect(it.asOf <= lastRead).toBe(true)
+  })
+
+  it('a move within one drive, or within the Drive, changes nothing in Docs', async () => {
+    const t = setup()
+    t.docs.addDoc('W', 'W', { accesses: { alice: 'owner' } })
+    t.docs.addGrant('W', { source_kind: 'shared_drive', source_id: 'team', owner_instance: ACME, role: 'editor' })
+    await t.emit(DRIVE.fileMoved, { id: 'w', instance: ACME, name: 'W.docs-note', metadata: { externalId: 'W' }, drive_id: 'team', actor: { sub: 'bob' }, from: { id: 'w', instance: ACME, dir_id: 'a', drive_id: 'team' }, updated_at: at(1) })
+    expect(t.docs.calls).toEqual([])
+    expect(t.stack.sent).toEqual([])
+    expect(grantsOf(t, 'W')).toHaveLength(1)
+  })
+
+  it('a move of a document that is gone does nothing', async () => {
+    const t = setup()
+    await t.emit(DRIVE.fileMoved, { id: 'w', instance: ACME, name: 'W.docs-note', metadata: { externalId: 'GONE' }, drive_id: 'team', actor: { sub: 'alice' }, from: { id: 'w', instance: ALICE, dir_id: 'a', drive_id: '' }, updated_at: at(1) })
+    expect(t.stack.sent).toEqual([])
+    expect(t.docs.grantsById.size).toBe(0)
+  })
+
+  it('the times of the platform are seconds or dates', async () => {
+    const t = setup()
+    await t.emit(PLATFORM.settingsUpdated, { timestamp: 1_764_000_000, payload: { email: 'bob@example.net', language: 'de' } })
+    expect(t.docs.people.get('bob')!.settingsAt).toBe(new Date(1_764_000_000 * 1000).toISOString())
+  })
+
+  it('a grant that is gone when the state of its drive arrives is skipped, any other error is not', async () => {
+    const t = setup()
+    t.docs.addDoc('S', 'S', { accesses: { alice: 'owner' } })
+    t.docs.addGrant('S', { source_kind: 'shared_drive', source_id: 'team', owner_instance: ACME, role: 'editor' })
+    const state = { sharing_id: 'team', instance: ACME, name: 'Team', file_ids: [], members: [{ member: `https://${BOB}`, email: 'Bob@Example.net', read_only: false, status: 'ready' }], at: at(5) }
+    await t.emit(DRIVE.driveState, state)
+    expect(t.docs.calls.some((c) => c.endsWith(':bob@example.net'))).toBe(true)
+    t.docs.putGrantMembers = async () => {
+      throw new DocsError(404, 'gone')
+    }
+    await expect(t.emit(DRIVE.driveState, state)).resolves.toBeUndefined()
+    t.docs.putGrantMembers = async () => {
+      throw new DocsError(500, 'boom')
+    }
+    await expect(t.emit(DRIVE.driveState, state)).rejects.toMatchObject({ status: 500 })
+  })
+
+  it('the sub of the account wins over the twake id', async () => {
+    const t = setup()
+    await t.emit(PLATFORM.userCreated, { twakeId: 'twake-1', sub: 'sub-1', internalEmail: 'new@example.net', workplaceFqdn: 'new.example.net' })
+    expect(t.docs.calls).toContain('ensureUser:sub-1')
+  })
+
+  it('the group events and entry points of a document that is gone do not fail', async () => {
+    const t = setup()
+    await expect(t.emit(DOCS.accessCreated, { document_id: 'GONE', sub: 'alice', email: 'alice@example.net', workplace_fqdn: ALICE })).resolves.toBeUndefined()
+  })
+})

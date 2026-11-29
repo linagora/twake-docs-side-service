@@ -80,7 +80,7 @@ export const createDocsClient = (options: {
       return results
     },
     async document(id) {
-      const info = await call<DocumentInfo>('GET', admin(`/documents/${id}/`))
+      const info = await call<DocumentInfo>('GET', admin(`/documents/${encodeURIComponent(id)}/`))
       return { ...info, grants: info.grants.map(toGrant) }
     },
     async grants(source) {
@@ -100,16 +100,24 @@ export const createDocsClient = (options: {
       })
       return documents
     },
-    ensureDriveGrant: (docId, grant) =>
-      call('POST', admin(`/documents/${docId}/grants/`), {
-        source_kind: 'shared_drive',
-        source_id: grant.sourceId,
-        name: grant.name,
-        owner_instance: grant.ownerInstance,
-        role: grant.role
-      }),
+    async ensureDriveGrant(docId, grant) {
+      try {
+        return await call<{ id: string }>('POST', admin(`/documents/${encodeURIComponent(docId)}/grants/`), {
+          source_kind: 'shared_drive',
+          source_id: grant.sourceId,
+          name: grant.name,
+          owner_instance: grant.ownerInstance,
+          role: grant.role,
+          as_of: grant.asOf
+        })
+      } catch (err) {
+        // The document moved after the event: the grant is not for it any more
+        if (err instanceof DocsError && err.status === 409) return null
+        throw err
+      }
+    },
     async deleteGrant(docId, grantId) {
-      await call('DELETE', admin(`/documents/${docId}/grants/${grantId}/`))
+      await call('DELETE', admin(`/documents/${encodeURIComponent(docId)}/grants/${encodeURIComponent(grantId)}/`))
     },
     ensureUser: (user) =>
       call('POST', admin('/users/'), {
@@ -133,27 +141,28 @@ export const createDocsClient = (options: {
     },
 
     async getDocument(sub, id): Promise<DocSummary> {
-      const d = await call<ApiDocument>('GET', api(`/documents/${id}/`), undefined, sub)
+      const d = await call<ApiDocument>('GET', api(`/documents/${encodeURIComponent(id)}/`), undefined, sub)
       return { id: d.id, title: d.title ?? '', userRole: d.user_role, deleted: d.deleted_at !== null }
     },
 
     async applyGesture(documentId, gesture) {
       try {
-        await call('POST', admin(`/documents/${documentId}/gestures/apply/`), { field: gesture.field, as_of: gesture.asOf, sub: gesture.sub, title: gesture.title, left: gesture.left, arrived: gesture.arrived })
+        await call('POST', admin(`/documents/${encodeURIComponent(documentId)}/gestures/apply/`), { field: gesture.field, as_of: gesture.asOf, sub: gesture.sub, title: gesture.title, left: gesture.left, arrived: gesture.arrived })
         return 'applied'
       } catch (err) {
         if (err instanceof DocsError) {
           if (err.status === 409) return 'stale'
           if (err.status === 403) return 'forbidden'
-          // A 404 without a reason is a route Docs does not have yet: an error, the message is delivered again
-          if (err.status === 404 && err.reason) return 'gone'
+          // A 404 without a reason is a route Docs does not have yet, and no_user a person it does not know
+          // (the sub of the stack may differ from its own): errors, the message is delivered again
+          if (err.status === 404 && err.reason === 'no_document') return 'gone'
         }
         throw err
       }
     },
     async copy(documentId, copy) {
       try {
-        return await call<{ id: string; created: boolean }>('POST', admin(`/documents/${documentId}/copies/`), copy)
+        return await call<{ id: string; created: boolean }>('POST', admin(`/documents/${encodeURIComponent(documentId)}/copies/`), copy)
       } catch (err) {
         // A person Docs does not know yet (no_user) is retried: user.created may come next
         if (err instanceof DocsError && err.status === 404 && err.reason === 'no_document') return null

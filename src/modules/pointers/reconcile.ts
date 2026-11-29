@@ -1,6 +1,6 @@
 import type { Logger } from 'pino'
 import type { Directory } from '../../directory/directory.ts'
-import type { Docs } from '../../product/port.ts'
+import type { Docs, EntryPoints } from '../../product/port.ts'
 import { DocsError } from '../../product/port.ts'
 import { chunk } from '../../stack/commands.ts'
 import type { PointerItem, Stack, StackItem, SyncItem, WantedPointer } from '../../stack/port.ts'
@@ -22,6 +22,9 @@ export const pointerName = (title: string, suffix: string): string => {
 /** The title a pointer name stands for: the stack suffixes a name taken in its folder, "A (2)". */
 export const titleOf = (name: string, suffix: string): string =>
   name.endsWith(suffix) ? name.slice(0, -suffix.length) : name
+
+const sameHost = (a: string, b: string) => normalize(a) === normalize(b)
+const normalize = (instance: string) => instance.replace(/^https?:\/\//, '').replace(/\/$/, '').toLowerCase()
 
 /** A person to bring in step; the instance is looked up when missing. */
 export interface Who {
@@ -66,48 +69,74 @@ export const createPointers = (deps: {
       if (key && !byKey.has(key)) byKey.set(key, who)
     }
     for (const group of chunk([...byKey.entries()], options.batchSize)) {
-      // Everything sent is what was read from here on
-      const asOf = new Date().toISOString()
-      let results: Awaited<ReturnType<Docs['entryPoints']>>
-      try {
-        results = await docs.entryPoints(group.map(([key]) => key), within)
-      } catch (err) {
-        // The document is gone: nothing to do under it, the pointers left go with the sync of the person or the night
-        if (within && err instanceof DocsError && err.status === 404 && err.json) {
-          logger.debug({ within }, 'the document is gone: nothing to bring in step under it')
-          return
-        }
-        throw err
-      }
-
-      const items: Command[] = []
-      for (const [key, who] of group) {
-        const result = results[key]
-        if (!result) continue
-        const instance = who.instance || result.workplace_fqdn || (who.email ? await directory.locate(who.email) : null)
-        if (!instance) {
-          logger.warn({ person: key }, 'no instance for a person: no pointers')
-          continue
-        }
-
-        // A member of a shared drive holding the document sees it there, without a pointer of their own (S2);
-        // the owner's pointer of a document in the trash of Docs stays in the trash of Drive (T2)
-        const wanted: WantedPointer[] = []
-        for (const ep of result.entry_points) {
-          if (ep.in_drive || (ep.deleted && ep.role !== 'owner')) {
-            if (within) items.push({ op: 'remove', instance, externalId: ep.id })
-            continue
+      const keys = group.map(([key]) => key)
+      /** Null when the document asked is gone: nothing to do under it, the pointers left go with the sync of the person or the night */
+      const read = async () => {
+        try {
+          return await docs.entryPoints(keys, within)
+        } catch (err) {
+          if (within && err instanceof DocsError && err.status === 404 && err.json) {
+            logger.debug({ within }, 'the document is gone: nothing to bring in step under it')
+            return null
           }
-          const name = pointerName(ep.title, options.suffix)
-          wanted.push(ep.deleted ? { externalId: ep.id, name, role: ep.role, onlyIfExists: true, trashed: true } : { externalId: ep.id, name, role: ep.role, trashed: false })
-        }
-        if (within) {
-          for (const w of wanted) items.push({ op: 'ensure', instance, ...w })
-          for (const id of result.others) items.push({ op: 'remove', instance, externalId: id })
-        } else {
-          items.push({ op: 'sync', instance, scope: 'personal', wanted })
+          throw err
         }
       }
+
+      // Finding the instance of a person can be slow: it is done once for the group
+      const instances = new Map<string, string | null>()
+      const instanceOf = async (key: string, who: Who, known: string | null): Promise<string | null> => {
+        if (instances.has(key)) return instances.get(key)!
+        let instance: string | null
+        if (known && who.instance && sameHost(known, who.instance)) instance = known
+        else if (known && who.instance) {
+          // The instance Docs knows for her is not the one the event names (an invitation taken over): she is skipped
+          logger.warn({ person: key }, 'the instance of an event is not the one Docs knows: no pointers')
+          instance = null
+        } else instance = known || who.instance || (who.email ? await directory.locate(who.email) : null)
+        if (!instance && !(known && who.instance)) logger.warn({ person: key }, 'no instance for a person: no pointers')
+        instances.set(key, instance)
+        return instance
+      }
+
+      const compute = async (results: Record<string, EntryPoints>) => {
+        const items: Command[] = []
+        for (const [key, who] of group) {
+          const result = results[key]
+          if (!result) continue
+          const instance = await instanceOf(key, who, result.workplace_fqdn ?? null)
+          if (!instance) continue
+
+          // A member of a shared drive holding the document sees it there, without a pointer of their own (S2);
+          // the owner's pointer of a document in the trash of Docs stays in the trash of Drive (T2)
+          const wanted: WantedPointer[] = []
+          for (const ep of result.entry_points) {
+            if (ep.in_drive || (ep.deleted && ep.role !== 'owner')) {
+              if (within) items.push({ op: 'remove', instance, externalId: ep.id })
+              continue
+            }
+            const name = pointerName(ep.title, options.suffix)
+            wanted.push(ep.deleted ? { externalId: ep.id, name, role: ep.role, onlyIfExists: true, trashed: true } : { externalId: ep.id, name, role: ep.role, trashed: false })
+          }
+          if (within) {
+            for (const w of wanted) items.push({ op: 'ensure', instance, ...w })
+            for (const id of result.others) items.push({ op: 'remove', instance, externalId: id })
+          } else {
+            items.push({ op: 'sync', instance, scope: 'personal', wanted })
+          }
+        }
+        return items
+      }
+
+      const first = await read()
+      if (!first) return
+      let items = await compute(first)
+      // A removal published after the slow part must not be overtaken by an older ensure: the entry points are
+      // read again right before publishing, and every command carries the time just before that last read
+      const asOf = new Date().toISOString()
+      const fresh = await read()
+      if (!fresh) return
+      if (JSON.stringify(fresh) !== JSON.stringify(first)) items = await compute(fresh)
       await send(items, asOf)
     }
   }

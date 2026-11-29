@@ -14,6 +14,8 @@ export interface PointerItem {
   member?: string
   fallback?: { instance: string; folder: string }
   onlyIfExists?: boolean
+  /** Without a fileId, a command aims at the personal pointer of the instance; `drive` aims at the one of a drive it owns (implied by `member`) */
+  scope?: 'drive'
   /** An ensure also puts the existing pointer in the trash, or takes it out */
   trashed?: boolean
   /** When the service read what the command brings */
