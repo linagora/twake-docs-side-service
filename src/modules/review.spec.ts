@@ -585,6 +585,20 @@ describe('the author is known by her instance and her e-mail together', () => {
   })
 })
 
+describe('the review of the second QA lot (30/11)', () => {
+  it('the copy in the name of the owner that meets key_mismatch is refused: the file goes to the trash', async () => {
+    const t = setup()
+    t.docs.addDoc('S', 'S', { accesses: { alice: 'owner' } })
+    t.docs.addDoc('OTHER', 'Other', { accesses: { alice: 'owner' } })
+    t.docs.addGrant('S', { source_kind: 'shared_drive', source_id: 'team', owner_instance: ACME, role: 'editor' })
+    // The key of file c1 already names a copy of another document, by alice
+    await t.docs.copy('OTHER', { key: `${ACME}:c1`, sub: 'alice', title: 'Other' })
+    // Nina has no account: the copy falls back to the name of alice, owner of S
+    await t.emit(DRIVE.fileCopied, { id: 'c1', instance: ACME, name: 'S (copie).docs-note', metadata: { externalId: 'S', externalCopyOf: 'o' }, author: { instance: 'nina.example.net', email: 'nina@example.net' }, drive_id: 'team', drive_name: 'Team', written_by: 'drive', updated_at: at(1) })
+    expect(t.stack.sent).toEqual([expect.objectContaining({ op: 'trash', fileId: 'c1' })])
+  })
+})
+
 describe('the fuzz of 30/11', () => {
   it('a person named like a property of every object is no answer of Docs, and the others are brought in step', async () => {
     const t = setup()

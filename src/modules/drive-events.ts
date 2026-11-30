@@ -152,7 +152,12 @@ export const driveRoutes = (deps: {
       const owner = (await documentOf(docs, externalId))?.owners.find((o) => o.sub)?.sub
       if (!owner) return refused('no_account_no_owner')
       logger.warn({ fileId: f.id, externalId, drive: f.drive_id, branch: 'no_account_owner_fallback' }, 'no Docs account for the author: the copy is made in the name of the owner of the source')
-      copy = await docs.copy(externalId, { key, sub: owner, title })
+      try {
+        copy = await docs.copy(externalId, { key, sub: owner, title })
+      } catch (fallbackErr) {
+        if (fallbackErr instanceof DocsError && fallbackErr.status === 409 && fallbackErr.reason === 'key_mismatch') return refused('key_mismatch')
+        throw fallbackErr
+      }
     }
     if (!copy) {
       // Marked for good, it would open a document that is gone
