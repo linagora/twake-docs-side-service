@@ -599,6 +599,20 @@ describe('the review of the second QA lot (30/11)', () => {
   })
 })
 
+describe('the instance of a person in a command (fuzz of 30/11, 06)', () => {
+  it('an instance that is no host is never sent to the stack, and the others are brought in step', async () => {
+    for (const odd of ['https://bob.example.net', 'bob.example.net/x', 'bob example', ' ']) {
+      const t = setup()
+      t.docs.addDoc('D', 'Plan', { accesses: { alice: 'owner', bob: 'reader' } })
+      t.docs.people.get('bob')!.workplace_fqdn = odd
+      await t.pointers.reconcile([{ sub: 'bob', email: 'bob@example.net', instance: null }, { sub: 'alice', email: 'alice@example.net', instance: ALICE }], 'D')
+      const instances = t.stack.sent.map((c) => c.instance)
+      expect(instances, odd).toContain(ALICE)
+      expect(instances.filter((i) => i !== ALICE), odd).toEqual([])
+    }
+  })
+})
+
 describe('the pages of ldap-rest (fuzz of 30/11, 12)', () => {
   const directoryAnswering = (page: unknown) => {
     let calls = 0

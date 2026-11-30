@@ -24,6 +24,8 @@ export const titleOf = (name: string, suffix: string): string =>
   name.endsWith(suffix) ? name.slice(0, -suffix.length) : name
 
 const sameHost = (a: string, b: string) => normalize(a) === normalize(b)
+/** A host, with a port when the instance has one: what drive.pointer.batch takes as an instance */
+const HOST = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:\d{1,5})?$/i
 const normalize = (instance: string) => instance.replace(/^https?:\/\//, '').replace(/\/$/, '').toLowerCase()
 
 /** A person to bring in step; the instance is looked up when missing. */
@@ -94,7 +96,11 @@ export const createPointers = (deps: {
           logger.warn({ person: key }, 'the instance of an event is not the one Docs knows: no pointers')
           instance = null
         } else instance = known || who.instance || (who.email ? await directory.locate(who.email) : null)
-        if (!instance && !(known && who.instance)) logger.warn({ person: key }, 'no instance for a person: no pointers')
+        // The stack takes an instance by its host: a scheme, a path or a blank would name another one, or none
+        if (instance && !HOST.test(instance)) {
+          logger.warn({ person: key }, 'an instance that is no host: no pointers')
+          instance = null
+        } else if (!instance && !(known && who.instance)) logger.warn({ person: key }, 'no instance for a person: no pointers')
         instances.set(key, instance)
         return instance
       }
