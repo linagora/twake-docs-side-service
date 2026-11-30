@@ -21,7 +21,8 @@ const access = z.object({
   sub: z.string().nullable().optional(),
   email: z.string().nullable().optional(),
   workplace_fqdn: z.string().nullable().optional(),
-  managed: z.boolean().optional()
+  managed: z.boolean().optional(),
+  by_grant: z.boolean().optional()
 })
 
 const person = z.object({ sub: z.string().nullable(), email: z.string().nullable(), workplace_fqdn: z.string().nullable().optional() })
@@ -161,8 +162,8 @@ export const docsRoutes = (deps: {
   }
 
   async function accessChanged(a: z.infer<typeof access>, deleted = false) {
-    // The grant that posed it brings its people in step at once
-    if ((a.managed && !deleted) || !a.sub) return
+    // The grant that posed it, or took it back (by_grant), brings its people in step at once, in one batch
+    if ((a.managed && !deleted) || a.by_grant || !a.sub) return
     await pointers.reconcile([{ sub: a.sub, email: a.email ?? null, instance: a.workplace_fqdn ?? null }], a.document_id)
   }
 }

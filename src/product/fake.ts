@@ -316,6 +316,14 @@ export class FakeDocs implements Docs {
     if (g.field === 'title' && (!role || RANK[role] < RANK.editor)) return 'forbidden'
     if (g.field === 'title' && !g.title?.trim()) throw new DocsError(400, '{"title":["This field may not be blank."]}', undefined, true)
     if (g.field === 'move' && acting && role !== 'owner' && role !== 'administrator') return 'forbidden'
+    if (g.field === 'move' && !acting && g.arrived) {
+      // As Docs without a person: only a document in the drive it leaves, or already in the one it enters, moves
+      const holds = (drive?: string) => !!drive && [...this.grantsById.values()].some((x) => x.document_id === documentId && x.source_kind === 'shared_drive' && x.source_id === drive)
+      if (!holds(g.left) && !holds(g.arrived.source_id)) {
+        if (g.left) throw new DocsError(403, 'unproven', 'unproven', true)
+        return 'forbidden'
+      }
+    }
     if (g.field === 'move') {
       // No await from the date check to the date kept: one transaction
       for (const grant of [...this.grantsById.values()]) {

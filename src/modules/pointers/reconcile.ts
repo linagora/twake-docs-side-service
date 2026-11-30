@@ -1,3 +1,4 @@
+import { domainToASCII } from 'node:url'
 import type { Logger } from 'pino'
 import type { Directory } from '../../directory/directory.ts'
 import type { Docs, EntryPoints } from '../../product/port.ts'
@@ -27,6 +28,13 @@ export const titleOf = (name: string, suffix: string): string =>
 const sameHost = (a: string, b: string) => normalize(a) === normalize(b)
 /** A host, with a port when the instance has one: what drive.pointer.batch takes as an instance */
 const HOST = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:\d{1,5})?$/i
+/** The instance as the stack names it, an unicode domain in punycode, or null when it is no host */
+const asHost = (instance: string): string | null => {
+  const [, host = '', port = ''] = /^([^:]*)(:\d{1,5})?$/.exec(instance) ?? []
+  // domainToASCII stops at a "/" or a "?" without a word: no such character may reach it
+  const ascii = host && !/[\s/?#@\\]/.test(host) ? domainToASCII(host) : ''
+  return ascii && HOST.test(ascii + port) ? ascii + port : null
+}
 const normalize = (instance: string) => instance.replace(/^https?:\/\//, '').replace(/\/$/, '').toLowerCase()
 
 /** A person to bring in step; the instance is looked up when missing. */
@@ -62,7 +70,12 @@ export const createPointers = (deps: {
 
   const send = async (items: Command[], asOf = new Date().toISOString()) => {
     // Every command goes through here: an instance that is no host never reaches the stack
-    const kept = items.filter((it) => HOST.test(it.instance) || (logger.warn({ instance: it.instance }, 'a command for an instance that is no host: dropped'), false))
+    const kept: Command[] = []
+    for (const it of items) {
+      const instance = asHost(it.instance)
+      if (instance) kept.push({ ...it, instance })
+      else logger.warn({ instance: it.instance }, 'a command for an instance that is no host: dropped')
+    }
     if (kept.length > 0) await stack.send(kept.map((it) => ({ ...it, asOf }) as StackItem))
   }
 
@@ -100,10 +113,11 @@ export const createPointers = (deps: {
           instance = null
         } else instance = known || who.instance || (who.email ? await directory.locate(who.email) : null)
         // The stack takes an instance by its host: a scheme, a path or a blank would name another one, or none
-        if (instance && !HOST.test(instance)) {
-          logger.warn({ person: key }, 'an instance that is no host: no pointers')
-          instance = null
-        } else if (!instance && !(known && who.instance)) logger.warn({ person: key }, 'no instance for a person: no pointers')
+        if (instance) {
+          const host = asHost(instance)
+          if (!host) logger.warn({ person: key }, 'an instance that is no host: no pointers')
+          instance = host
+        } else if (!(known && who.instance)) logger.warn({ person: key }, 'no instance for a person: no pointers')
         instances.set(key, instance)
         return instance
       }

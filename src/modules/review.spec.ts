@@ -1,7 +1,7 @@
 import pino from 'pino'
 import { describe, expect, it } from 'vitest'
 import { createDirectory, DirectoryError, FakeDirectory } from '../directory/directory.ts'
-import type { Incoming } from '../events/envelope.ts'
+import { MalformedEventError, type Incoming } from '../events/envelope.ts'
 import type { Handler } from '../events/router.ts'
 import { DOCS, DRIVE, PLATFORM } from '../events/topology.ts'
 import { createDocsClient } from '../product/api.ts'
@@ -176,7 +176,8 @@ describe('a forged pointer does not give a drive a document it cannot read (B1)'
   it('a move without actor between two drives is refused when the drive left holds no grant on the document', async () => {
     const t = setup()
     t.docs.addDoc('SECRET', 'Secret', { accesses: { alice: 'owner' } })
-    await t.emit(DRIVE.fileMoved, { id: 'f', instance: ACME, name: 'x.docs-note', metadata: { externalId: 'SECRET' }, drive_id: 'team', drive_name: 'Team', from: { id: 'f', instance: ACME, dir_id: 'a-root', drive_id: 'other' }, updated_at: at(1) })
+    // Docs cannot prove it: the delivery fails, to be tried again, and gives no grant
+    await expect(t.emit(DRIVE.fileMoved, { id: 'f', instance: ACME, name: 'x.docs-note', metadata: { externalId: 'SECRET' }, drive_id: 'team', drive_name: 'Team', from: { id: 'f', instance: ACME, dir_id: 'a-root', drive_id: 'other' }, updated_at: at(1) })).rejects.toMatchObject({ reason: 'unproven' })
     expect(grantsOf(t, 'SECRET')).toHaveLength(0)
   })
 
@@ -727,6 +728,46 @@ describe('the paths of the clients (fuzz of 30/11, 10 and 12-minor)', () => {
     await expect(directory.groupMembers('..', 'g')).rejects.toThrow()
     await expect(directory.groupMembers('acme', '.')).rejects.toThrow()
     expect(urls).toEqual([])
+  })
+})
+
+describe('the minors of the review of a86d5c5, and by_grant', () => {
+  it('an access a grant took back is not brought in step again, person by person', async () => {
+    const t = setup()
+    t.docs.addDoc('D', 'Plan', { accesses: { alice: 'owner' } })
+    await t.emit(DOCS.accessDeleted, { document_id: 'D', sub: 'bob', email: 'bob@example.net', workplace_fqdn: BOB, managed: true, by_grant: true })
+    expect(t.stack.sent).toEqual([])
+  })
+
+  it('an id "." is a malformed event: dead lettered at once', async () => {
+    const docs = createDocsClient({ baseUrl: 'http://docs', token: 't', fetch: (async () => new Response('{}')) as unknown as typeof globalThis.fetch })
+    await expect(docs.applyGesture('.', { field: 'title', asOf: at(1), title: 'T' })).rejects.toBeInstanceOf(MalformedEventError)
+  })
+
+  it('an instance named in unicode goes to the stack in punycode', async () => {
+    const t = setup()
+    t.docs.addDoc('D', 'Plan', { accesses: { alice: 'owner' } })
+    t.docs.people.get('alice')!.workplace_fqdn = 'café.example.net'
+    await t.pointers.reconcile([{ sub: 'alice', email: 'alice@example.net', instance: null }], 'D')
+    expect(t.stack.sent.map((c) => c.instance)).toEqual(['xn--caf-dma.example.net'])
+  })
+})
+
+describe('a move Docs cannot prove yet, from end to end (review of a86d5c5)', () => {
+  it('reaches Docs, is tried again while unproven, never takes the pointer back, then passes once the older move came', async () => {
+    const t = setup()
+    t.docs.addDoc('D', 'D', { accesses: { alice: 'owner' } })
+    t.docs.addGrant('D', { source_kind: 'shared_drive', source_id: 'x', owner_instance: ACME, role: 'editor' })
+    const move = (from: string, to: string, seconds: number) =>
+      t.emit(DRIVE.fileMoved, { id: 'p', instance: ACME, name: 'D.docs-note', metadata: { externalId: 'D' }, drive_id: to, drive_name: to, from: { id: 'p', instance: ACME, dir_id: `${from}-root`, drive_id: from }, written_by: 'drive', updated_at: at(seconds) })
+    // t3 (y -> z) delivered before t1 (x -> y): nothing proves y yet
+    await expect(move('y', 'z', 3)).rejects.toMatchObject({ status: 403, reason: 'unproven' })
+    expect(t.docs.calls.filter((c) => c.startsWith('gesture:move'))).toHaveLength(1)
+    expect(t.stack.sent.filter((c) => c.op === 'ensure')).toEqual([])
+    await move('x', 'y', 1)
+    await move('y', 'z', 3)
+    expect(grantsOf(t, 'D').map((g) => g.source_id)).toEqual(['z'])
+    expect(t.stack.sent.some((c) => 'dirId' in c && c.dirId === 'y-root')).toBe(false)
   })
 })
 

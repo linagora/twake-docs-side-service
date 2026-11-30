@@ -250,24 +250,19 @@ export const driveRoutes = (deps: {
       const left = from.drive_id || null
       const arrived = f.drive_id || null
       if (left === arrived) return // within a drive or a Drive: nothing changes in Docs (S15)
-      // Without a person (an organization instance, the service) nobody's right is known: the drive left must already
-      // hold a grant on the document, else a forged pointer could take any document into a drive. With an author,
-      // Docs decides whether she may manage the document.
-      const unproven = !f.actor && !f.author && arrived !== null && !(await driveHolds(externalId, left))
-      if (unproven) logger.warn({ fileId: f.id, externalId }, 'a move into a drive of a document the drive left does not hold: refused')
       // One call to Docs: the date, the right of the person (only an owner or an administrator takes a document
       // in or out of a shared drive, S11, S14), the grant of the drive left (S3, S12: grant.deleted brings its
       // members' pointers in step) and the grant of the drive arrived in (C2). An older move changes nothing.
-      const taken = unproven
-        ? 'forbidden'
-        : await applyAs(f, externalId, {
-            field: 'move',
-            asOf: f.updated_at,
-            sub: f.actor?.sub,
-            ...authorOf(f),
-            left: left ?? undefined,
-            arrived: arrived ? { source_id: arrived, owner_instance: f.instance, name: f.drive_name || arrived } : undefined
-          })
+      // Without a person (an organization instance) Docs takes the move only from a drive that holds the document,
+      // by its dates of the drives: a move it cannot prove yet is thrown, and the queue delivers it again.
+      const taken = await applyAs(f, externalId, {
+        field: 'move',
+        asOf: f.updated_at,
+        sub: f.actor?.sub,
+        ...authorOf(f),
+        left: left ?? undefined,
+        arrived: arrived ? { source_id: arrived, owner_instance: f.instance, name: f.drive_name || arrived } : undefined
+      })
       if (taken === 'gone') logger.info({ externalId }, 'the move of a document that is gone')
       if (taken === 'stale' || taken === 'gone') return
       const role = meta(f, 'externalRole') ?? undefined
