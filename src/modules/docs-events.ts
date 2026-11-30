@@ -162,8 +162,9 @@ export const docsRoutes = (deps: {
   }
 
   async function accessChanged(a: z.infer<typeof access>, deleted = false) {
-    // The grant that posed it, or took it back (by_grant), brings its people in step at once, in one batch
-    if ((a.managed && !deleted) || a.by_grant || !a.sub) return
+    // The grant that posed it brings its people in step at once. A deleted one is brought in step all the same,
+    // by_grant included: the batch of the grant may have read the entry points before the access went
+    if ((a.managed && !deleted) || !a.sub) return
     await pointers.reconcile([{ sub: a.sub, email: a.email ?? null, instance: a.workplace_fqdn ?? null }], a.document_id)
   }
 }

@@ -732,11 +732,13 @@ describe('the paths of the clients (fuzz of 30/11, 10 and 12-minor)', () => {
 })
 
 describe('the minors of the review of a86d5c5, and by_grant', () => {
-  it('an access a grant took back is not brought in step again, person by person', async () => {
+  // The batch of the grant may have read the entry points before the access went
+  // (story G3 on docs-drive): the access.deleted brings the person in step all the same
+  it('an access a grant took back is brought in step all the same', async () => {
     const t = setup()
     t.docs.addDoc('D', 'Plan', { accesses: { alice: 'owner' } })
     await t.emit(DOCS.accessDeleted, { document_id: 'D', sub: 'bob', email: 'bob@example.net', workplace_fqdn: BOB, managed: true, by_grant: true })
-    expect(t.stack.sent).toEqual([])
+    expect(t.stack.sent).toEqual(expect.arrayContaining([expect.objectContaining({ instance: BOB })]))
   })
 
   it('an id "." is a malformed event: dead lettered at once', async () => {
