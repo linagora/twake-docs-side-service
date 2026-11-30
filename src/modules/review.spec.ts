@@ -13,6 +13,7 @@ import { driveRoutes } from './drive-events.ts'
 import { createGrants } from './grants/grants.ts'
 import { platformRoutes } from './platform-events.ts'
 import { createPointers } from './pointers/reconcile.ts'
+import { buildLanguageMapper } from './settings/language.ts'
 
 const logger = pino({ level: 'silent' })
 const options = { suffix: '.docs-note', mime: 'application/vnd.twake.docs', folder: 'Docs', app: 'docs-side-service', batchSize: 200 }
@@ -581,6 +582,24 @@ describe('the author is known by her instance and her e-mail together', () => {
     await docs.applyGesture('D', { field: 'title', asOf: at(1), authorEmail: 'bob@example.net', authorInstance: 'bob.example.net', title: 'T' })
     await docs.copy('D', { key: 'k', sub: 'owen', authorEmail: 'bob@example.net', authorInstance: 'bob.example.net', title: 'T' })
     expect(bodies.map((b) => b['author_instance'])).toEqual(['bob.example.net', 'bob.example.net'])
+  })
+})
+
+describe('the fuzz of 30/11', () => {
+  it('a person named like a property of every object is no answer of Docs, and the others are brought in step', async () => {
+    const t = setup()
+    t.docs.addDoc('D', 'Plan', { accesses: { alice: 'owner' } })
+    for (const odd of ['constructor', 'toString', '__proto__']) {
+      await t.pointers.reconcile([{ sub: null, email: odd, instance: ALICE }, { sub: 'alice', email: 'alice@example.net', instance: ALICE }], 'D')
+    }
+    expect(t.stack.sent.filter((c) => c.instance === ALICE && 'externalId' in c && c.externalId === 'D')).toHaveLength(3)
+  })
+
+  it('a language named like a property of every object maps to nothing', () => {
+    const map = buildLanguageMapper({})
+    expect(map('constructor')).toBe(null)
+    expect(map('toString-FR')).toBe(null)
+    expect(map('fr')).toBe('fr-fr')
   })
 })
 

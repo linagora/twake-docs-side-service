@@ -102,8 +102,9 @@ export const createPointers = (deps: {
       const compute = async (results: Record<string, EntryPoints>) => {
         const items: Command[] = []
         for (const [key, who] of group) {
-          const result = results[key]
-          if (!result) continue
+          // An e-mail or a sub like "constructor" would read a property of every object
+          if (!Object.hasOwn(results, key)) continue
+          const result = results[key]!
           const instance = await instanceOf(key, who, result.workplace_fqdn ?? null)
           if (!instance) continue
 
