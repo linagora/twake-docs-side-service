@@ -12,7 +12,7 @@ import { docsRoutes } from './docs-events.ts'
 import { driveRoutes } from './drive-events.ts'
 import { createGrants } from './grants/grants.ts'
 import { platformRoutes } from './platform-events.ts'
-import { createPointers } from './pointers/reconcile.ts'
+import { createPointers, pointerName, titleOf } from './pointers/reconcile.ts'
 import { buildLanguageMapper } from './settings/language.ts'
 
 const logger = pino({ level: 'silent' })
@@ -34,12 +34,11 @@ const setup = () => {
     ...platformRoutes({ docs, pointers, grants, languageOverrides: {}, logger })
   }
   let n = 0
-  const emit = (type: string, payload: unknown) => {
-    const event: Incoming = { source: 'test', id: `e${n++}`, type, payload, time: new Date().toISOString() }
-    return routes[type]!(event)
-  }
+  /** An event at a given time */
+  const at_ = (type: string, payload: unknown, time: string) => routes[type]!({ source: 'test', id: `e${n++}`, type, payload, time })
+  const emit = (type: string, payload: unknown) => at_(type, payload, new Date().toISOString())
   for (const who of ['alice', 'bob', 'mallory', 'frank']) docs.addUser(who, `${who}@example.net`)
-  return { docs, stack, directory, pointers, emit }
+  return { docs, stack, directory, pointers, emit, routes: at_ }
 }
 
 const grantsOf = (t: ReturnType<typeof setup>, doc: string) => [...t.docs.grantsById.values()].filter((g) => g.document_id === doc)
@@ -596,6 +595,46 @@ describe('the review of the second QA lot (30/11)', () => {
     // Nina has no account: the copy falls back to the name of alice, owner of S
     await t.emit(DRIVE.fileCopied, { id: 'c1', instance: ACME, name: 'S (copie).docs-note', metadata: { externalId: 'S', externalCopyOf: 'o' }, author: { instance: 'nina.example.net', email: 'nina@example.net' }, drive_id: 'team', drive_name: 'Team', written_by: 'drive', updated_at: at(1) })
     expect(t.stack.sent).toEqual([expect.objectContaining({ op: 'trash', fileId: 'c1' })])
+  })
+})
+
+describe('the minors of the fuzz of 30/11 (06, 07, 09, 11)', () => {
+  it('no command reaches an instance that is no host, whatever path sends it', async () => {
+    const t = setup()
+    t.docs.addDoc('D', 'Plan', { accesses: { alice: 'owner' } })
+    t.docs.people.get('alice')!.workplace_fqdn = 'https://alice.example.net'
+    await t.emit(DOCS.documentTrashed, { id: 'D', title: 'Plan' })
+    expect(t.stack.sent.map((c) => c.instance)).not.toContain('https://alice.example.net')
+  })
+
+  it('a date the stack could not read back never goes to Docs: the time of the event does', async () => {
+    for (const timestamp of [1e15, '20260-10-29 11:51:39 UTC']) {
+      const t = setup()
+      const time = '2026-11-27T10:00:00.000Z'
+      await t.routes(PLATFORM.settingsUpdated, { timestamp, payload: { email: 'bob@example.net', language: 'de' } }, time)
+      expect(t.docs.people.get('bob')!.settingsAt, String(timestamp)).toBe(time)
+    }
+  })
+
+  it('a name cut at 200 keeps no half character and no space before the suffix, and reads back the same', () => {
+    for (const title of ['x'.repeat(199) + '😀', 'x'.repeat(198) + ' 😀', 'x'.repeat(199) + ' y']) {
+      const name = pointerName(title, '.docs-note')
+      expect(name, title).not.toMatch(/[\uD800-\uDBFF]\.docs-note$/)
+      expect(name, title).not.toMatch(/\s\.docs-note$/)
+      expect(pointerName(titleOf(name, '.docs-note'), '.docs-note')).toBe(name)
+    }
+  })
+
+  it('a refused move of a file named blank gives the pointer back under the title of its document', async () => {
+    const t = setup()
+    t.docs.addDoc('D', 'Plan', { accesses: { alice: 'owner', bob: 'reader' } })
+    await t.emit(DRIVE.fileMoved, { id: 'p2', instance: BOB, name: ' ', metadata: { externalId: 'D', externalRole: 'reader' }, actor: { sub: 'bob' }, written_by: 'drive', from: { id: 'p', instance: ALICE, dir_id: 'd', drive_id: 'team' }, updated_at: at(1) })
+    const back = t.stack.sent.find((c) => c.op === 'ensure' && c.instance === ALICE)
+    expect(back).toEqual(expect.objectContaining({ name: 'Plan.docs-note' }))
+  })
+
+  it('a language named like a property of every object maps to nothing, __proto__ included', () => {
+    expect(buildLanguageMapper({})('__proto__')).toBe(null)
   })
 })
 

@@ -15,7 +15,8 @@ export interface PointerOptions {
 
 /** The file name of a pointer: the title of the document, made safe for a file. */
 export const pointerName = (title: string, suffix: string): string => {
-  const base = (title || 'Sans titre').replace(/[/\\\x00]/g, '-').trim().slice(0, 200)
+  // Cut by code points, then no space before the suffix: the name reads back as the same title
+  const base = Array.from((title || 'Sans titre').replace(/[/\\\x00]/g, '-').trim()).slice(0, 200).join('').trimEnd()
   return `${base || 'Sans titre'}${suffix}`
 }
 
@@ -60,7 +61,9 @@ export const createPointers = (deps: {
   const { docs, stack, directory, options, logger } = deps
 
   const send = async (items: Command[], asOf = new Date().toISOString()) => {
-    if (items.length > 0) await stack.send(items.map((it) => ({ ...it, asOf }) as StackItem))
+    // Every command goes through here: an instance that is no host never reaches the stack
+    const kept = items.filter((it) => HOST.test(it.instance) || (logger.warn({ instance: it.instance }, 'a command for an instance that is no host: dropped'), false))
+    if (kept.length > 0) await stack.send(kept.map((it) => ({ ...it, asOf }) as StackItem))
   }
 
   const reconcile = async (people: Who[], within?: string) => {

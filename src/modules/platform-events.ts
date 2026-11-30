@@ -57,8 +57,9 @@ const driveState = z.object({
 
 /** A time of the event, for the guards of Docs: the platform gives seconds or a date. */
 const timeOf = (value: string | number | undefined, event: Incoming): string => {
-  if (typeof value === 'number') return new Date(value < 1e12 ? value * 1000 : value).toISOString()
-  if (value && !Number.isNaN(Date.parse(value))) return new Date(value).toISOString()
+  const date = typeof value === 'number' ? new Date(value < 1e12 ? value * 1000 : value) : value ? new Date(value) : null
+  // A date past the year 9999 is written "+020260-…", which Docs cannot read: the time of the event stands for it
+  if (date && !Number.isNaN(date.getTime()) && date.getUTCFullYear() >= 1 && date.getUTCFullYear() <= 9999) return date.toISOString()
   return event.time ?? new Date().toISOString()
 }
 

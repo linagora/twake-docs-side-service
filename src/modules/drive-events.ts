@@ -271,16 +271,18 @@ export const driveRoutes = (deps: {
       if (taken === 'gone') logger.info({ externalId }, 'the move of a document that is gone')
       if (taken === 'stale' || taken === 'gone') return
       const role = meta(f, 'externalRole') ?? undefined
+      // A blank name is refused by the stack: the pointer would be lost on both instances
+      const name = f.name.trim() ? f.name : pointerName((await documentOf(docs, externalId))?.title ?? '', options.suffix)
       if (taken === 'forbidden') {
         logger.info({ externalId, instance: f.instance }, 'move refused: the pointer goes back')
-        const back = { op: 'ensure' as const, instance: from.instance, externalId, name: f.name, role, dirId: from.dir_id }
+        const back = { op: 'ensure' as const, instance: from.instance, externalId, name, role, dirId: from.dir_id }
         if (from.instance === f.instance) await pointers.send([{ ...back, fileId: f.id }])
         else await pointers.send([{ op: 'remove', instance: f.instance, externalId, fileId: f.id }, back])
         return
       }
       if (from.instance !== f.instance) {
         // The stack copies no metadata to another instance: the pointer takes them back
-        await pointers.send([{ op: 'ensure', instance: f.instance, externalId, fileId: f.id, name: f.name, role: arrived ? undefined : role }], f.updated_at)
+        await pointers.send([{ op: 'ensure', instance: f.instance, externalId, fileId: f.id, name, role: arrived ? undefined : role }], f.updated_at)
       }
       if (!arrived && f.actor) await pointers.reconcile([{ sub: f.actor.sub, instance: f.instance }], externalId)
     }, (f) => (f.from ? `${f.from.instance}:${f.from.id}` : copyKey(f)), (f) => f.from?.drive_id || f.drive_id || null),
