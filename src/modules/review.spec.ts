@@ -599,6 +599,13 @@ describe('the review of the second QA lot (30/11)', () => {
   })
 })
 
+describe('a move Docs cannot prove yet (review of b10fa28, case 1)', () => {
+  it('is tried again: the client throws, it never says forbidden', async () => {
+    const docs = createDocsClient({ baseUrl: 'http://docs', token: 't', fetch: (async () => new Response('{"applied":false,"reason":"unproven"}', { status: 403, headers: { 'Content-Type': 'application/json' } })) as unknown as typeof globalThis.fetch })
+    await expect(docs.applyGesture('D', { field: 'move', asOf: at(3), left: 'drive-y' })).rejects.toMatchObject({ status: 403, reason: 'unproven' })
+  })
+})
+
 describe('an author the stack names without an e-mail (review of #11, 30/11)', () => {
   const unnamed = { instance: BOB }
   it('is no malformed event: her trash is refused and the pointer comes back', async () => {

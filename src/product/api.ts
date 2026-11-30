@@ -152,6 +152,9 @@ export const createDocsClient = (options: {
       } catch (err) {
         if (err instanceof DocsError) {
           if (err.status === 409) return 'stale'
+          // An older move may still bring the document in the drive this one leaves: the message is tried again,
+          // with the backoff of the queue, instead of taking the pointer back
+          if (err.status === 403 && err.reason === 'unproven') throw err
           if (err.status === 403) return 'forbidden'
           // A 404 without a reason is a route Docs does not have yet, and no_user a person it does not know
           // (the sub of the stack may differ from its own): errors, the message is delivered again
