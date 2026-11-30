@@ -1,5 +1,7 @@
 /** Where the people of a group and the instance of a person are read. */
 
+import { segment } from '../infra/segment.ts'
+
 export interface DirectoryMember {
   email: string
   sub: string | null
@@ -54,7 +56,7 @@ export const createDirectory = (options: {
     async groupMembers(org, groupId) {
       const members: DirectoryMember[] = []
       for (let page = 1; ; page++) {
-        const url = `${ldap}/v1/organizations/${encodeURIComponent(org)}/groups/${encodeURIComponent(groupId)}/members?limit=1000&page=${page}`
+        const url = `${ldap}/v1/organizations/${segment(org)}/groups/${segment(groupId)}/members?limit=1000&page=${page}`
         const res = await get<MembersPage>(url, options.ldapRestToken)
         // A missing group is not an empty one: a wrong URL would empty every grant of every group
         if (!res) throw new DirectoryError(404, `GET members of ${org}/${groupId}: 404`)
@@ -67,7 +69,7 @@ export const createDirectory = (options: {
     },
     async locate(email) {
       if (!options.locatorUrl) return null
-      const url = `${options.locatorUrl.replace(/\/$/, '')}/api/admin/locator/${encodeURIComponent(email)}`
+      const url = `${options.locatorUrl.replace(/\/$/, '')}/api/admin/locator/${segment(email)}`
       const res = await get<{ workplaceFqdn?: string; workplace_fqdn?: string }>(url, options.locatorToken ?? '')
       return res?.workplaceFqdn ?? res?.workplace_fqdn ?? null
     }

@@ -1,5 +1,6 @@
 import type { DocSummary, Docs, DocumentInfo, EntryPoints, Grant, MembersReport, Person, Role } from './port.ts'
 import { DocsError } from './port.ts'
+import { segment } from '../infra/segment.ts'
 
 interface ApiDocument {
   id: string
@@ -80,7 +81,7 @@ export const createDocsClient = (options: {
       return results
     },
     async document(id) {
-      const info = await call<DocumentInfo>('GET', admin(`/documents/${encodeURIComponent(id)}/`))
+      const info = await call<DocumentInfo>('GET', admin(`/documents/${segment(id)}/`))
       return { ...info, grants: info.grants.map(toGrant) }
     },
     async grants(source) {
@@ -88,8 +89,8 @@ export const createDocsClient = (options: {
       return (await all<Grant>(admin(`/grants/?page_size=200${query}`))).map(toGrant)
     },
     users: () => all<Person>(admin('/users/?page_size=200')),
-    putGrantMembers: (grantId, members, asOf) =>
-      call<MembersReport>('PUT', admin(`/grants/${grantId}/members/`), { members, as_of: asOf }),
+    putGrantMembers: async (grantId, members, asOf) =>
+      call<MembersReport>('PUT', admin(`/grants/${segment(grantId)}/members/`), { members, as_of: asOf }),
     async postGrantMembers(source, change, at) {
       const { documents } = await call<{ documents: MembersReport[] }>('POST', admin('/grants/members/'), {
         source_kind: source.kind,
@@ -102,7 +103,7 @@ export const createDocsClient = (options: {
     },
     async ensureDriveGrant(docId, grant) {
       try {
-        return await call<{ id: string }>('POST', admin(`/documents/${encodeURIComponent(docId)}/grants/`), {
+        return await call<{ id: string }>('POST', admin(`/documents/${segment(docId)}/grants/`), {
           source_kind: 'shared_drive',
           source_id: grant.sourceId,
           name: grant.name,
@@ -117,7 +118,7 @@ export const createDocsClient = (options: {
       }
     },
     async deleteGrant(docId, grantId) {
-      await call('DELETE', admin(`/documents/${encodeURIComponent(docId)}/grants/${encodeURIComponent(grantId)}/`))
+      await call('DELETE', admin(`/documents/${segment(docId)}/grants/${segment(grantId)}/`))
     },
     ensureUser: (user) =>
       call('POST', admin('/users/'), {
@@ -141,13 +142,13 @@ export const createDocsClient = (options: {
     },
 
     async getDocument(sub, id): Promise<DocSummary> {
-      const d = await call<ApiDocument>('GET', api(`/documents/${encodeURIComponent(id)}/`), undefined, sub)
+      const d = await call<ApiDocument>('GET', api(`/documents/${segment(id)}/`), undefined, sub)
       return { id: d.id, title: d.title ?? '', userRole: d.user_role, deleted: d.deleted_at !== null }
     },
 
     async applyGesture(documentId, gesture) {
       try {
-        await call('POST', admin(`/documents/${encodeURIComponent(documentId)}/gestures/apply/`), { field: gesture.field, as_of: gesture.asOf, sub: gesture.sub, author_email: gesture.authorEmail, author_instance: gesture.authorInstance, title: gesture.title, left: gesture.left, arrived: gesture.arrived })
+        await call('POST', admin(`/documents/${segment(documentId)}/gestures/apply/`), { field: gesture.field, as_of: gesture.asOf, sub: gesture.sub, author_email: gesture.authorEmail, author_instance: gesture.authorInstance, title: gesture.title, left: gesture.left, arrived: gesture.arrived })
         return 'applied'
       } catch (err) {
         if (err instanceof DocsError) {
@@ -165,7 +166,7 @@ export const createDocsClient = (options: {
     },
     async copy(documentId, copy) {
       try {
-        return await call<{ id: string; created: boolean }>('POST', admin(`/documents/${encodeURIComponent(documentId)}/copies/`), {
+        return await call<{ id: string; created: boolean }>('POST', admin(`/documents/${segment(documentId)}/copies/`), {
           key: copy.key,
           sub: copy.sub,
           title: copy.title,

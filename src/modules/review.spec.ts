@@ -599,6 +599,40 @@ describe('the review of the second QA lot (30/11)', () => {
   })
 })
 
+describe('the paths of the clients (fuzz of 30/11, 10 and 12-minor)', () => {
+  const recording = () => {
+    const urls: string[] = []
+    const fetch = (async (url: string) => (urls.push(url), new Response('{"applied":true}', { status: 200, headers: { 'Content-Type': 'application/json' } }))) as unknown as typeof globalThis.fetch
+    return { urls, fetch }
+  }
+
+  it('a grant id is one segment of the path, never another route', async () => {
+    const r = recording()
+    const docs = createDocsClient({ baseUrl: 'http://docs', token: 't', fetch: r.fetch })
+    await docs.putGrantMembers('g?x=1#y/z', [], at(1))
+    expect(r.urls).toEqual(['http://docs/twake/grants/g%3Fx%3D1%23y%2Fz/members/'])
+  })
+
+  it('an id "." or ".." is refused before any call', async () => {
+    const r = recording()
+    const docs = createDocsClient({ baseUrl: 'http://docs', token: 't', fetch: r.fetch })
+    for (const id of ['.', '..', '']) {
+      await expect(docs.applyGesture(id, { field: 'title', asOf: at(1), title: 'T' })).rejects.toThrow()
+      await expect(docs.putGrantMembers(id, [], at(1))).rejects.toThrow()
+    }
+    expect(r.urls).toEqual([])
+  })
+
+  it('an id of the directory is one segment of its path', async () => {
+    const urls: string[] = []
+    const fetch = (async (url: string) => (urls.push(url), new Response('{"members":[],"pagination":{"totalPages":1}}', { status: 200 }))) as unknown as typeof globalThis.fetch
+    const directory = createDirectory({ ldapRestUrl: 'http://ldap', ldapRestToken: 't', fetch })
+    await expect(directory.groupMembers('..', 'g')).rejects.toThrow()
+    await expect(directory.groupMembers('acme', '.')).rejects.toThrow()
+    expect(urls).toEqual([])
+  })
+})
+
 describe('a move Docs cannot prove yet (review of b10fa28, case 1)', () => {
   it('is tried again: the client throws, it never says forbidden', async () => {
     const docs = createDocsClient({ baseUrl: 'http://docs', token: 't', fetch: (async () => new Response('{"applied":false,"reason":"unproven"}', { status: 403, headers: { 'Content-Type': 'application/json' } })) as unknown as typeof globalThis.fetch })
