@@ -599,6 +599,37 @@ describe('the review of the second QA lot (30/11)', () => {
   })
 })
 
+describe('the pages of ldap-rest (fuzz of 30/11, 12)', () => {
+  const directoryAnswering = (page: unknown) => {
+    let calls = 0
+    const fetch = (async () => {
+      calls++
+      if (calls > 50) throw new Error('the pages never end')
+      return new Response(JSON.stringify(page), { status: 200 })
+    }) as unknown as typeof globalThis.fetch
+    return { directory: createDirectory({ ldapRestUrl: 'http://ldap', ldapRestToken: 't', fetch }), calls: () => calls }
+  }
+
+  it('a page without a number of pages ends the reading with a DirectoryError, never a loop', async () => {
+    for (const pagination of [{ totalPages: 'two' }, {}, undefined]) {
+      const d = directoryAnswering({ members: [{ mail: 'a@example.net' }], pagination })
+      await expect(d.directory.groupMembers('acme', 'g')).rejects.toBeInstanceOf(DirectoryError)
+      expect(d.calls()).toBe(1)
+    }
+  })
+
+  it('a page whose members are no list is a DirectoryError', async () => {
+    const d = directoryAnswering({ members: 'nope', pagination: { totalPages: 1 } })
+    await expect(d.directory.groupMembers('acme', 'g')).rejects.toBeInstanceOf(DirectoryError)
+  })
+
+  it('a locator that answers no string locates nobody', async () => {
+    const fetch = (async () => new Response(JSON.stringify({ workplaceFqdn: 42 }), { status: 200 })) as unknown as typeof globalThis.fetch
+    const directory = createDirectory({ ldapRestUrl: 'http://ldap', ldapRestToken: 't', locatorUrl: 'http://locator', fetch })
+    expect(await directory.locate('bob@example.net')).toBe(null)
+  })
+})
+
 describe('the paths of the clients (fuzz of 30/11, 10 and 12-minor)', () => {
   const recording = () => {
     const urls: string[] = []

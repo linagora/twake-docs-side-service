@@ -26,9 +26,12 @@ export class DirectoryError extends Error {
 }
 
 interface MembersPage {
-  members: { uid?: string; mail?: string | string[]; workplaceFqdn?: string }[]
-  pagination: { totalPages: number }
+  members?: { uid?: unknown; mail?: string | string[]; workplaceFqdn?: unknown }[]
+  pagination?: { totalPages?: unknown }
 }
+
+/** 1 000 members a page: a group of a million people, far beyond any organization */
+const MAX_PAGES = 1000
 
 const first = (v: string | string[] | undefined): string | undefined => (Array.isArray(v) ? v[0] : v)
 
@@ -55,23 +58,28 @@ export const createDirectory = (options: {
   return {
     async groupMembers(org, groupId) {
       const members: DirectoryMember[] = []
-      for (let page = 1; ; page++) {
+      for (let page = 1; page <= MAX_PAGES; page++) {
         const url = `${ldap}/v1/organizations/${segment(org)}/groups/${segment(groupId)}/members?limit=1000&page=${page}`
         const res = await get<MembersPage>(url, options.ldapRestToken)
         // A missing group is not an empty one: a wrong URL would empty every grant of every group
         if (!res) throw new DirectoryError(404, `GET members of ${org}/${groupId}: 404`)
+        // A page that says no number of pages would never end the reading
+        const total = res.pagination?.totalPages
+        if (!Array.isArray(res.members) || typeof total !== 'number' || !Number.isInteger(total)) throw new DirectoryError(502, `GET members of ${org}/${groupId}: not a page of members`)
         for (const m of res.members) {
-          const email = first(m.mail)
-          if (email) members.push({ email: email.toLowerCase(), sub: m.uid ?? null, workplaceFqdn: m.workplaceFqdn ?? null })
+          const email = typeof m?.mail === 'string' || Array.isArray(m?.mail) ? first(m.mail) : undefined
+          if (typeof email === 'string' && email) members.push({ email: email.toLowerCase(), sub: typeof m.uid === 'string' ? m.uid : null, workplaceFqdn: typeof m.workplaceFqdn === 'string' ? m.workplaceFqdn : null })
         }
-        if (page >= res.pagination.totalPages) return members
+        if (page >= total) return members
       }
+      throw new DirectoryError(502, `GET members of ${org}/${groupId}: more than ${MAX_PAGES} pages`)
     },
     async locate(email) {
       if (!options.locatorUrl) return null
       const url = `${options.locatorUrl.replace(/\/$/, '')}/api/admin/locator/${segment(email)}`
-      const res = await get<{ workplaceFqdn?: string; workplace_fqdn?: string }>(url, options.locatorToken ?? '')
-      return res?.workplaceFqdn ?? res?.workplace_fqdn ?? null
+      const res = await get<{ workplaceFqdn?: unknown; workplace_fqdn?: unknown }>(url, options.locatorToken ?? '')
+      const fqdn = res?.workplaceFqdn ?? res?.workplace_fqdn
+      return typeof fqdn === 'string' && fqdn ? fqdn : null
     }
   }
 }
