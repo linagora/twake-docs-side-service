@@ -231,7 +231,12 @@ export const driveRoutes = (deps: {
       const comparable = f.from?.name !== undefined && stripped === titleOf(f.from.name, options.suffix) ? stripped : title
       if (!info) return
       const nameBack = () => pointers.send([{ op: 'ensure', instance: f.instance, externalId, fileId: f.id, name: pointerName(info.title, options.suffix), role: meta(f, 'externalRole') ?? undefined, onlyIfExists: true }])
-      if (comparable === info.title) return blank ? nameBack() : undefined
+      if (comparable === info.title) {
+        if (blank) return nameBack()
+        // Nothing changes, but the date is kept: an older rename delivered after it must not win
+        if (f.actor || f.author) await applyAs(f, externalId, { field: 'title', asOf: f.updated_at, sub: f.actor?.sub, ...authorOf(f), title: info.title })
+        return
+      }
       if (f.actor || f.author) {
         const done = await applyAs(f, externalId, { field: 'title', asOf: f.updated_at, sub: f.actor?.sub, ...authorOf(f), title })
         if (done === 'gone') logger.info({ externalId }, 'the title of a document that is gone')

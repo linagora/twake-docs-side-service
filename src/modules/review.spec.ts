@@ -599,6 +599,19 @@ describe('the review of the second QA lot (30/11)', () => {
   })
 })
 
+describe('the date of a rename to the present title (fuzz of 30/11, 08)', () => {
+  it('is kept, so that an older rename delivered after it changes nothing', async () => {
+    const t = setup()
+    t.docs.addDoc('B', 'Budget', { accesses: { alice: 'owner' } })
+    const rename = (name: string, from: string, seconds: number) =>
+      t.emit(DRIVE.fileUpdated, { id: 'b', instance: ALICE, name, metadata: { externalId: 'B', externalRole: 'owner' }, actor: { sub: 'alice' }, written_by: 'drive', from: { id: 'b', instance: ALICE, name: from }, updated_at: at(seconds) })
+    // At 5 s the pointer is named back to the title, delivered first; the rename of 2 s comes after
+    await rename('Budget.docs-note', 'Old.docs-note', 5)
+    await rename('Old.docs-note', 'Budget.docs-note', 2)
+    expect(t.docs.docs.get('B')!.title).toBe('Budget')
+  })
+})
+
 describe('the instance of a person in a command (fuzz of 30/11, 06)', () => {
   it('an instance that is no host is never sent to the stack, and the others are brought in step', async () => {
     for (const odd of ['https://bob.example.net', 'bob.example.net/x', 'bob example', ' ']) {
