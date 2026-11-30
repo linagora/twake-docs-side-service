@@ -28,8 +28,8 @@ const file = z.object({
 
 /** What Docs gives its documents: an id never carries a path or a query. */
 const SAFE_ID = /^[\w-]{1,100}$/
-/** How long a move Docs cannot prove yet is delivered again: the queue retries at 1, 2, 4, 8, 16 and 32 s */
-const UNPROVEN_RETRY_MS = 60_000
+/** How long a move Docs cannot prove yet is delivered again: the queue retries at 1, 2 and 4 s, three tries */
+const UNPROVEN_RETRY_MS = 10_000
 type FileData = z.infer<typeof file>
 /** With the date of the gesture: the stack's, else the time of the event, else now */
 type FileEvent = FileData & { updated_at: string }
@@ -257,8 +257,9 @@ export const driveRoutes = (deps: {
       // members' pointers in step) and the grant of the drive arrived in (C2). An older move changes nothing.
       // Without a person (an organization instance) Docs takes the move only from a drive that holds the document,
       // by its dates of the drives. A move it cannot prove yet is delivered again while it is young, an older move
-      // that brings the proof being on its way; past a minute it is given up, without a grant: a retry holds a slot
-      // of the queue for everyone, and the night brings the pointers in step.
+      // that brings the proof being on its way; past ten seconds it is given up, without a grant, as a retry holds a
+      // slot of the queue for everyone. If the older move is lost, the pointer stays in the drive it arrived in,
+      // without a grant: nothing brings it back, not even the night.
       let taken: GestureResult
       try {
         taken = await applyAs(f, externalId, {
@@ -272,7 +273,7 @@ export const driveRoutes = (deps: {
       } catch (err) {
         if (!(err instanceof DocsError && err.status === 403 && err.reason === 'unproven')) throw err
         if (Date.now() - Date.parse(f.updated_at) < UNPROVEN_RETRY_MS) throw err
-        logger.warn({ fileId: f.id, externalId, left, arrived }, 'a move Docs could not prove within a minute: given up, without a grant')
+        logger.warn({ fileId: f.id, externalId, left, arrived }, 'a move Docs could not prove within ten seconds: given up, without a grant')
         return
       }
       if (taken === 'gone') logger.info({ externalId }, 'the move of a document that is gone')

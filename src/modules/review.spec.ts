@@ -759,7 +759,7 @@ describe('a move Docs cannot prove yet, from end to end (review of a86d5c5)', ()
     t.docs.addDoc('D', 'D', { accesses: { alice: 'owner' } })
     t.docs.addGrant('D', { source_kind: 'shared_drive', source_id: 'x', owner_instance: ACME, role: 'editor' })
     // Recent gestures: a move Docs cannot prove yet is tried again only while it is young
-    const base = Date.now() - 10_000
+    const base = Date.now() - 5_000
     const move = (from: string, to: string, seconds: number) =>
       t.emit(DRIVE.fileMoved, { id: 'p', instance: ACME, name: 'D.docs-note', metadata: { externalId: 'D' }, drive_id: to, drive_name: to, from: { id: 'p', instance: ACME, dir_id: `${from}-root`, drive_id: from }, written_by: 'drive', updated_at: new Date(base + seconds * 1000).toISOString() })
     // t3 (y -> z) delivered before t1 (x -> y): nothing proves y yet
@@ -773,7 +773,7 @@ describe('a move Docs cannot prove yet, from end to end (review of a86d5c5)', ()
   })
 })
 
-describe('a move Docs cannot prove yet holds a slot of the queue a minute at most (review of a7a383b)', () => {
+describe('a move Docs cannot prove yet holds a slot of the queue ten seconds at most (reviews of a7a383b and 1cec1df)', () => {
   const unprovenMove = (t: ReturnType<typeof setup>, msAgo: number) =>
     t.emit(DRIVE.fileMoved, { id: 'p', instance: ACME, name: 'D.docs-note', metadata: { externalId: 'D' }, drive_id: 'z', drive_name: 'Z', from: { id: 'p', instance: ACME, dir_id: 'y-root', drive_id: 'y' }, written_by: 'drive', updated_at: new Date(Date.now() - msAgo).toISOString() })
   const world = () => {
@@ -784,12 +784,12 @@ describe('a move Docs cannot prove yet holds a slot of the queue a minute at mos
 
   it('a young one is tried again', async () => {
     const t = world()
-    await expect(unprovenMove(t, 5_000)).rejects.toMatchObject({ reason: 'unproven' })
+    await expect(unprovenMove(t, 2_000)).rejects.toMatchObject({ reason: 'unproven' })
   })
 
-  it('one older than a minute is given up: no grant, no pointer back, and no error that would keep it in the queue', async () => {
+  it('one older than ten seconds is given up: no grant, no pointer back, and no error that would keep it in the queue', async () => {
     const t = world()
-    await expect(unprovenMove(t, 61_000)).resolves.toBeUndefined()
+    await expect(unprovenMove(t, 11_000)).resolves.toBeUndefined()
     expect(grantsOf(t, 'D')).toEqual([])
     expect(t.stack.sent).toEqual([])
   })
