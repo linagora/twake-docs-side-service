@@ -140,6 +140,8 @@ export const driveRoutes = (deps: {
         logger.warn({ fileId: f.id, externalId, branch }, 'Docs refused the copy: the file goes to the trash')
         return pointers.send([{ op: 'trash', instance: f.instance, externalId, fileId: f.id }]).then(() => null)
       }
+      // The key names the copy of another document, or of another person: the file no longer points to its source
+      if (err instanceof DocsError && err.status === 409 && err.reason === 'key_mismatch') return refused('key_mismatch')
       if (!(f.author && err instanceof DocsError)) throw err
       if (err.status === 403) return refused('forbidden')
       if (!(err.status === 404 && err.reason === 'no_user')) throw err

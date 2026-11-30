@@ -595,6 +595,20 @@ describe('the fuzz of 30/11', () => {
     expect(t.stack.sent.filter((c) => c.instance === ALICE && 'externalId' in c && c.externalId === 'D')).toHaveLength(3)
   })
 
+  it('a file whose key names the copy of another document gives no grant, and goes to the trash', async () => {
+    const t = setup()
+    t.docs.addDoc('R', 'Restricted', { accesses: { alice: 'owner' } })
+    t.docs.addDoc('IN', 'In', { accesses: { alice: 'owner' } })
+    const grant = t.docs.addGrant('IN', { source_kind: 'shared_drive', source_id: 'team', owner_instance: ACME, role: 'editor' })
+    await t.docs.putGrantMembers(grant, [{ email: 'bob@example.net', workplace_fqdn: BOB }], at(0))
+    // The file c1 of acme was copied from R first: its key names the copy of R
+    await t.docs.copy('R', { key: `${ACME}:c1`, sub: 'alice', title: 'R' })
+    const copyOfR = [...t.docs.docs.keys()].find((id) => id.startsWith('R-copy'))!
+    await t.emit(DRIVE.fileCopied, { id: 'c1', instance: ACME, name: 'In (copie).docs-note', metadata: { externalId: 'IN', externalCopyOf: 'o' }, author: { instance: BOB, email: 'bob@example.net' }, drive_id: 'team', drive_name: 'Team', written_by: 'drive', updated_at: at(1) })
+    expect(grantsOf(t, copyOfR)).toEqual([])
+    expect(t.stack.sent).toEqual([expect.objectContaining({ op: 'trash', fileId: 'c1' })])
+  })
+
   it('a language named like a property of every object maps to nothing', () => {
     const map = buildLanguageMapper({})
     expect(map('constructor')).toBe(null)

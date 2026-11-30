@@ -36,6 +36,7 @@ export class FakeDocs implements Docs {
   grantsById = new Map<string, FakeGrant>()
   gestures = new Map<string, Partial<Record<'trash' | 'title' | 'move', string>>>()
   copies = new Map<string, string>()
+  copySources = new Map<string, string>()
   calls: string[] = []
   private next = 1
 
@@ -344,17 +345,22 @@ export class FakeDocs implements Docs {
 
   async copy(documentId: string, copy: { key: string; sub: string; title: string; authorEmail?: string; authorInstance?: string }) {
     this.calls.push(`copy:${documentId}`)
-    if (!this.docs.has(documentId)) return null
-    const known = this.copies.get(copy.key)
-    if (known) return { id: known, created: false }
     // The author, when given, is the person who copies: her rights, and the copy is hers
     const who = copy.authorEmail ? this.accountOf(copy.authorEmail, copy.authorInstance) : copy.sub
     if (who === 'none') throw new DocsError(404, 'no_user', 'no_user', true)
     if (who === 'refused') throw new DocsError(403, 'forbidden', 'forbidden', true)
+    const known = this.copies.get(copy.key)
+    if (known) {
+      // As Docs: a known key gives its copy for the same source and the same person only
+      if (this.copySources.get(known) !== documentId || this.roleOf(known, who) !== 'owner') throw new DocsError(409, 'key_mismatch', 'key_mismatch', true)
+      return { id: known, created: false }
+    }
+    if (!this.docs.has(documentId)) return null
     await this.getDocument(who, documentId)
     const id = `${documentId}-copy${this.next++}`
     this.addDoc(id, copy.title, { accesses: { [who]: 'owner' } })
     this.copies.set(copy.key, id)
+    this.copySources.set(id, documentId)
     return { id, created: true }
   }
 }
