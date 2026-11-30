@@ -599,6 +599,26 @@ describe('the review of the second QA lot (30/11)', () => {
   })
 })
 
+describe('an author the stack names without an e-mail (review of #11, 30/11)', () => {
+  const unnamed = { instance: BOB }
+  it('is no malformed event: her trash is refused and the pointer comes back', async () => {
+    const t = setup()
+    t.docs.addDoc('D', 'Plan', { accesses: { alice: 'owner', bob: 'owner' } })
+    await t.emit(DRIVE.fileTrashed, { id: 'p', instance: ACME, name: 'Plan.docs-note', metadata: { externalId: 'D', externalRole: 'owner' }, author: unnamed, drive_id: 'team', trashed: true, updated_at: at(1) })
+    expect(t.docs.docs.get('D')!.deleted).toBe(false)
+    expect(t.stack.sent).toEqual([expect.objectContaining({ op: 'restore', fileId: 'p' })])
+  })
+
+  it('her copy is refused, and the file goes to the trash', async () => {
+    const t = setup()
+    t.docs.addDoc('IN', 'In', { accesses: { alice: 'owner' } })
+    t.docs.addGrant('IN', { source_kind: 'shared_drive', source_id: 'team', owner_instance: ACME, role: 'editor' })
+    await t.emit(DRIVE.fileCopied, { id: 'c1', instance: ACME, name: 'In (copie).docs-note', metadata: { externalId: 'IN', externalCopyOf: 'o' }, author: unnamed, drive_id: 'team', drive_name: 'Team', written_by: 'drive', updated_at: at(1) })
+    expect(t.docs.copies.size).toBe(0)
+    expect(t.stack.sent).toEqual([expect.objectContaining({ op: 'trash', fileId: 'c1' })])
+  })
+})
+
 describe('the fuzz of 30/11', () => {
   it('a person named like a property of every object is no answer of Docs, and the others are brought in step', async () => {
     const t = setup()

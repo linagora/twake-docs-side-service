@@ -2,7 +2,7 @@ import { z } from 'zod'
 import type { Logger } from 'pino'
 import { DRIVE } from '../events/topology.ts'
 import type { Handler } from '../events/router.ts'
-import type { Docs } from '../product/port.ts'
+import type { Docs, Gesture, GestureResult } from '../product/port.ts'
 import { DocsError } from '../product/port.ts'
 import { documentOf, parse } from './docs-events.ts'
 import { pointerName, titleOf, type PointerOptions, type Pointers } from './pointers/reconcile.ts'
@@ -19,7 +19,7 @@ const file = z.object({
   drive_id: z.string().optional(),
   drive_name: z.string().optional(),
   /** The member of the drive of the owner who wrote, absent when it is the owner herself or the service */
-  author: z.object({ instance: z.string(), email: z.string().min(1) }).optional(),
+  author: z.object({ instance: z.string(), email: z.string().optional() }).optional(),
   updated_at: z.iso.datetime({ offset: true }).optional(),
   from: z
     .object({ id: z.string(), instance: z.string(), dir_id: z.string().optional(), drive_id: z.string().optional(), name: z.string().optional() })
@@ -54,6 +54,14 @@ export const driveRoutes = (deps: {
 
   /** The member who did the gesture, as Docs identifies her: her e-mail on her instance, never the e-mail alone */
   const authorOf = (f: FileData) => (f.author ? { authorEmail: f.author.email, authorInstance: f.author.instance } : {})
+  /**
+   * The stack omits the e-mail of a member it has none for. Docs knows an author by her instance and her e-mail
+   * together: without the e-mail nobody can tell who she is, and her gesture is refused as an unknown author's.
+   * Judging it in the name of the owner of the instance instead would give a member the rights of the owner.
+   */
+  const unnamed = (f: FileData) => !!f.author && !f.author.email
+  const applyAs = (f: FileData, externalId: string, gesture: Gesture): Promise<GestureResult> =>
+    unnamed(f) ? Promise.resolve('forbidden') : docs.applyGesture(externalId, gesture)
 
   const roleOf = async (sub: string, docId: string) => {
     try {
@@ -97,8 +105,9 @@ export const driveRoutes = (deps: {
    * author's right counts. Docs knows her by e-mail, in the people of the document.
    */
   const mayGrant = async (f: FileEvent, externalId: string, viaDrive: string | null): Promise<boolean> => {
+    if (unnamed(f)) return false
     if (f.author) {
-      const email = f.author.email.toLowerCase()
+      const email = f.author.email!.toLowerCase()
       const info = await documentOf(docs, externalId)
       if (info && [...info.owners, ...info.accessors].some((p) => p.email?.toLowerCase() === email)) return true
     } else if (f.actor && (await roleOf(f.actor.sub, externalId)) !== null) return true
@@ -224,7 +233,7 @@ export const driveRoutes = (deps: {
       const nameBack = () => pointers.send([{ op: 'ensure', instance: f.instance, externalId, fileId: f.id, name: pointerName(info.title, options.suffix), role: meta(f, 'externalRole') ?? undefined, onlyIfExists: true }])
       if (comparable === info.title) return blank ? nameBack() : undefined
       if (f.actor || f.author) {
-        const done = await docs.applyGesture(externalId, { field: 'title', asOf: f.updated_at, sub: f.actor?.sub, ...authorOf(f), title })
+        const done = await applyAs(f, externalId, { field: 'title', asOf: f.updated_at, sub: f.actor?.sub, ...authorOf(f), title })
         if (done === 'gone') logger.info({ externalId }, 'the title of a document that is gone')
         if (done !== 'forbidden') return // document.updated renames every pointer
       }
@@ -246,7 +255,7 @@ export const driveRoutes = (deps: {
       // members' pointers in step) and the grant of the drive arrived in (C2). An older move changes nothing.
       const taken = unproven
         ? 'forbidden'
-        : await docs.applyGesture(externalId, {
+        : await applyAs(f, externalId, {
             field: 'move',
             asOf: f.updated_at,
             sub: f.actor?.sub,
@@ -276,13 +285,13 @@ export const driveRoutes = (deps: {
       // With an author Docs judges her; else the role the pointer carries is the owner's
       if (!f.actor && !f.author) return restore()
       if (!f.author && meta(f, 'externalRole') !== 'owner') return restore()
-      const done = await docs.applyGesture(externalId, { field: 'trash', asOf: f.updated_at, sub: f.actor?.sub, ...authorOf(f) })
+      const done = await applyAs(f, externalId, { field: 'trash', asOf: f.updated_at, sub: f.actor?.sub, ...authorOf(f) })
       if (done === 'forbidden') await restore()
       if (done === 'gone') logger.info({ externalId }, 'the trash of a document that is gone')
     }),
     [DRIVE.fileRestored]: withGesture(async (f, externalId) => {
       if (!f.actor && !f.author) return
-      const done = await docs.applyGesture(externalId, { field: 'restore', asOf: f.updated_at, sub: f.actor?.sub, ...authorOf(f) })
+      const done = await applyAs(f, externalId, { field: 'restore', asOf: f.updated_at, sub: f.actor?.sub, ...authorOf(f) })
       if (done === 'forbidden') logger.warn({ externalId }, 'Docs refused the restore')
     }),
     // Nothing is kept: a destroyed pointer is simply gone
