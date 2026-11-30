@@ -65,7 +65,7 @@ export const createPointers = (deps: {
     // Docs knows a person by sub or by e-mail: the members of a drive come by e-mail
     const byKey = new Map<string, Who>()
     for (const who of people) {
-      const key = who.sub ?? who.email?.toLowerCase()
+      const key = who.sub || who.email?.toLowerCase()
       if (key && !byKey.has(key)) byKey.set(key, who)
     }
     for (const group of chunk([...byKey.entries()], options.batchSize)) {

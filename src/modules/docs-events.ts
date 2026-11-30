@@ -45,7 +45,8 @@ export const parse = <T>(schema: z.ZodType<T>, event: Incoming): T => {
 }
 
 const people = (list: { sub: string | null; email: string | null; workplace_fqdn?: string | null }[]): Who[] =>
-  list.map((p) => ({ sub: p.sub, email: p.email, instance: p.workplace_fqdn ?? null }))
+  // Docs sends an empty sub for a member it knows by e-mail only (the members of a drive)
+  list.map((p) => ({ sub: p.sub || null, email: p.email, instance: p.workplace_fqdn ?? null }))
 
 /** The document, or null when Docs no longer has it: a 404 with a JSON body, not a page of a route it lacks. */
 export const documentOf = async (docs: Docs, id: string): Promise<DocumentInfo | null> => {
@@ -147,7 +148,8 @@ export const docsRoutes = (deps: {
     [DOCS.documentDeleted]: async () => {},
     [DOCS.accessCreated]: async (event) => accessChanged(parse(access, event)),
     [DOCS.accessUpdated]: async (event) => accessChanged(parse(access, event)),
-    [DOCS.accessDeleted]: async (event) => accessChanged(parse(access, event)),
+    // A managed access also goes when its person leaves the document, with no grant event after it (MBR-11)
+    [DOCS.accessDeleted]: async (event) => accessChanged(parse(access, event), true),
     [DOCS.invitationCreated]: async () => {},
     [DOCS.invitationDeleted]: async () => {},
     [DOCS.grantCreated]: async (event) => grants.sync(toGrant(parse(grant, event))),
@@ -158,9 +160,9 @@ export const docsRoutes = (deps: {
     }
   }
 
-  async function accessChanged(a: z.infer<typeof access>) {
+  async function accessChanged(a: z.infer<typeof access>, deleted = false) {
     // The grant that posed it brings its people in step at once
-    if (a.managed || !a.sub) return
+    if ((a.managed && !deleted) || !a.sub) return
     await pointers.reconcile([{ sub: a.sub, email: a.email ?? null, instance: a.workplace_fqdn ?? null }], a.document_id)
   }
 }

@@ -206,18 +206,22 @@ export const driveRoutes = (deps: {
     // Renamed in Drive: the title of Docs follows when the person may edit (R2), else the name comes back (R3)
     [DRIVE.fileUpdated]: withGesture(async (f, externalId) => {
       const info = await documentOf(docs, externalId)
-      const title = titleOf(f.name, options.suffix)
+      // Renamed to the bare suffix: Docs refuses an empty title, the name before stands for it
+      const blank = !titleOf(f.name, options.suffix).trim()
+      const title = blank ? titleOf(f.from?.name ?? '', options.suffix).trim() || 'Sans titre' : titleOf(f.name, options.suffix)
       // The stack suffixes a name taken in its folder, "A (2)": that suffix is not a title, but only when the
       // name before was the title without it. Else it is what the person typed, "Budget (2026)".
       const stripped = title.replace(/ \(\d{1,2}\)$/, '')
       const comparable = f.from?.name !== undefined && stripped === titleOf(f.from.name, options.suffix) ? stripped : title
-      if (!info || comparable === info.title) return
+      if (!info) return
+      const nameBack = () => pointers.send([{ op: 'ensure', instance: f.instance, externalId, fileId: f.id, name: pointerName(info.title, options.suffix), role: meta(f, 'externalRole') ?? undefined, onlyIfExists: true }])
+      if (comparable === info.title) return blank ? nameBack() : undefined
       if (f.actor || f.author) {
         const done = await docs.applyGesture(externalId, { field: 'title', asOf: f.updated_at, sub: f.actor?.sub, ...authorOf(f), title })
         if (done === 'gone') logger.info({ externalId }, 'the title of a document that is gone')
         if (done !== 'forbidden') return // document.updated renames every pointer
       }
-      await pointers.send([{ op: 'ensure', instance: f.instance, externalId, fileId: f.id, name: pointerName(info.title, options.suffix), role: meta(f, 'externalRole') ?? undefined, onlyIfExists: true }])
+      await nameBack()
     }),
     [DRIVE.fileMoved]: withGesture(async (f, externalId) => {
       const from = f.from

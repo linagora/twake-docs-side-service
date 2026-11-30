@@ -313,6 +313,7 @@ export class FakeDocs implements Docs {
     if (g.field === 'trash' && role !== 'owner') return 'forbidden'
     if (g.field === 'restore' && !role) return 'forbidden'
     if (g.field === 'title' && (!role || RANK[role] < RANK.editor)) return 'forbidden'
+    if (g.field === 'title' && !g.title?.trim()) throw new DocsError(400, '{"title":["This field may not be blank."]}', undefined, true)
     if (g.field === 'move' && acting && role !== 'owner' && role !== 'administrator') return 'forbidden'
     if (g.field === 'move') {
       // No await from the date check to the date kept: one transaction

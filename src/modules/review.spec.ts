@@ -583,3 +583,34 @@ describe('the author is known by her instance and her e-mail together', () => {
     expect(bodies.map((b) => b['author_instance'])).toEqual(['bob.example.net', 'bob.example.net'])
   })
 })
+
+describe('the QA run of 30/11', () => {
+  it('the members of a drive grant that goes come without a sub, as Docs sends them, and get their pointers (MOV-07)', async () => {
+    const t = setup()
+    t.docs.addDoc('D', 'Plan', { accesses: { alice: 'owner' } })
+    await t.emit(DOCS.grantDeleted, { document_id: 'D', grant_id: 'g', source_kind: 'shared_drive', source_id: 'team', role: 'editor', members: [{ sub: '', email: 'alice@example.net', workplace_fqdn: ALICE }] })
+    expect(t.stack.sent).toEqual(expect.arrayContaining([expect.objectContaining({ instance: ALICE, externalId: 'D' })]))
+  })
+
+  it('a person who leaves an access a grant posed is brought in step (MBR-11)', async () => {
+    const t = setup()
+    t.docs.addDoc('D', 'Plan', { accesses: { alice: 'owner' } })
+    await t.emit(DOCS.accessDeleted, { document_id: 'D', sub: 'bob', email: 'bob@example.net', workplace_fqdn: BOB, managed: true })
+    expect(t.stack.sent).toEqual(expect.arrayContaining([expect.objectContaining({ instance: BOB })]))
+  })
+
+  it('a rename to the bare suffix keeps the title, and the pointer gets its name back (REN-03)', async () => {
+    const t = setup()
+    t.docs.addDoc('B', 'Budget', { accesses: { alice: 'owner' } })
+    await t.emit(DRIVE.fileUpdated, { id: 'b', instance: ALICE, name: '.docs-note', metadata: { externalId: 'B', externalRole: 'owner' }, actor: { sub: 'alice' }, written_by: 'drive', from: { id: 'b', instance: ALICE, name: 'Budget.docs-note' }, updated_at: at(1) })
+    expect(t.docs.docs.get('B')!.title).toBe('Budget')
+    expect(t.stack.sent).toEqual([expect.objectContaining({ op: 'ensure', instance: ALICE, fileId: 'b', name: 'Budget.docs-note' })])
+  })
+
+  it('a rename to the bare suffix with no name before gives the default title', async () => {
+    const t = setup()
+    t.docs.addDoc('B', 'Budget', { accesses: { alice: 'owner' } })
+    await t.emit(DRIVE.fileUpdated, { id: 'b', instance: ALICE, name: '.docs-note', metadata: { externalId: 'B', externalRole: 'owner' }, actor: { sub: 'alice' }, written_by: 'drive', updated_at: at(1) })
+    expect(t.docs.docs.get('B')!.title).toBe('Sans titre')
+  })
+})
