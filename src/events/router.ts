@@ -1,5 +1,6 @@
 import { DeadLetterError } from '@linagora/rabbitmq-client'
 import type { Logger } from 'pino'
+import { DocsError } from '../product/port.ts'
 import { MalformedEventError, parseIncoming, type Delivery, type Incoming } from './envelope.ts'
 
 export type Outcome = 'handled' | 'unrouted' | 'dead' | 'failed'
@@ -43,6 +44,12 @@ export const createRouter = (
     } catch (err) {
       if (err instanceof MalformedEventError) {
         logger.warn({ type: event.type, err: err.message }, 'malformed event sent to the dead letter queue')
+        onOutcome(event.type, 'dead')
+        throw new DeadLetterError(err.message, { cause: err })
+      }
+      // Docs refused what the request says: the same request will never pass
+      if (err instanceof DocsError && (err.status === 400 || err.status === 422)) {
+        logger.warn({ type: event.type, err: err.message }, 'refused by Docs, sent to the dead letter queue')
         onOutcome(event.type, 'dead')
         throw new DeadLetterError(err.message, { cause: err })
       }

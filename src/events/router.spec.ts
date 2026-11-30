@@ -1,6 +1,7 @@
 import { DeadLetterError } from '@linagora/rabbitmq-client'
 import pino from 'pino'
 import { describe, expect, it } from 'vitest'
+import { DocsError } from '../product/port.ts'
 import { MalformedEventError, parseIncoming } from './envelope.ts'
 import { createRouter } from './router.ts'
 
@@ -90,5 +91,25 @@ describe('router', () => {
     expect(attempts).toBe(2)
     await expect(router.handle(event('e3', UPDATED), activity(UPDATED))).rejects.toBeInstanceOf(DeadLetterError)
     await expect(router.handle({ nope: true }, activity(CREATED))).rejects.toBeInstanceOf(DeadLetterError)
+  })
+
+  it('a refusal of Docs on the content of a request is final: dead lettered at once, never tried again', async () => {
+    const UPDATED = 'com.twake.docs.document.updated.v1'
+    const outcomes: string[] = []
+    const router = createRouter(
+      {
+        [CREATED]: async () => {
+          throw new DocsError(400, 'POST /x: 400 {"title":["This field may not be blank."]}', undefined, true)
+        },
+        [UPDATED]: async () => {
+          throw new DocsError(503, 'Docs is down')
+        }
+      },
+      silentLogger,
+      (_type, outcome) => void outcomes.push(outcome)
+    )
+    await expect(router.handle(event('e1'), activity(CREATED))).rejects.toBeInstanceOf(DeadLetterError)
+    await expect(router.handle(event('e2', UPDATED), activity(UPDATED))).rejects.not.toBeInstanceOf(DeadLetterError)
+    expect(outcomes).toEqual(['dead', 'failed'])
   })
 })
