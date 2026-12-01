@@ -237,6 +237,31 @@ export class FakeDocs implements Docs {
     return this.recompute(g.document_id)
   }
 
+  async putSourceMembers(source: { kind: string; id: string }, members: Member[], asOf: string) {
+    this.calls.push(`putSourceMembers:${source.id}:${members.map((m) => m.email).join(',')}`)
+    const reports: MembersReport[] = []
+    for (const g of this.grantsById.values()) {
+      if (g.source_kind !== source.kind || g.source_id !== source.id) continue
+      if (g.membersAsOf && asOf < g.membersAsOf) continue
+      const kept = [...g.members.values()].filter((m) => !m.removed)
+      const same =
+        kept.length === new Set(members.map((m) => m.email.toLowerCase())).size &&
+        members.every((m) => {
+          const row = g.members.get(m.email.toLowerCase())
+          return (
+            row && !row.removed && !!row.read_only === !!m.read_only && (!m.sub || row.sub === m.sub) &&
+            (!m.workplace_fqdn || row.workplace_fqdn?.toLowerCase() === m.workplace_fqdn.toLowerCase())
+          )
+        })
+      if (g.membersAsOf && same) {
+        g.membersAsOf = asOf
+        continue
+      }
+      reports.push(await this.putGrantMembers(g.id, members, asOf))
+    }
+    return reports
+  }
+
   async postGrantMembers(source: { kind: string; id: string }, change: { add: Member[]; remove: Member[] }, at: string) {
     this.calls.push(`postMembers:${source.id}:+${change.add.map((m) => m.email).join(',')}-${change.remove.map((m) => m.email).join(',')}`)
     const reports: MembersReport[] = []
