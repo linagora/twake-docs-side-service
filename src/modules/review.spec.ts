@@ -437,11 +437,28 @@ describe('the rules the first suite did not check', () => {
     const state = { sharing_id: 'team', instance: ACME, name: 'Team', file_ids: [], at: at(5), members: [
       { member: '', email: 'carol@example.net', read_only: false, status: 'revoked' },
       { email: 'dave@example.net', read_only: false, status: 'mail-not-sent' },
-      { member: 42 },
       { member: `https://${BOB}`, email: 'bob@example.net', read_only: false, status: 'ready' }
     ] }
     await t.emit(DRIVE.driveState, state)
     expect(t.docs.calls.filter((c) => c.startsWith('putMembers:')).map((c) => c.split(':').at(-1))).toEqual(['bob@example.net'])
+    expect(t.docs.roleOf('S', 'bob')).toBe('editor')
+  })
+
+  // The state is the full list: leaving out a member who should be there takes the document away from her
+  it.each([
+    ['a ready member whose read_only is not a boolean', [{ member: `https://${BOB}`, email: 'bob@example.net', read_only: 'false', status: 'ready' }]],
+    ['a ready member without instance', [{ email: 'bob@example.net', read_only: false, status: 'ready' }]],
+    ['a list with no member at all', [42, 'x', null]]
+  ])('the state of a drive with %s is malformed, the members stay', async (_, members) => {
+    const t = setup()
+    t.docs.addDoc('S', 'S', { accesses: { alice: 'owner' } })
+    t.docs.addGrant('S', { source_kind: 'shared_drive', source_id: 'team', owner_instance: ACME, role: 'editor' })
+    const ok = [{ member: `https://${BOB}`, email: 'bob@example.net', read_only: false, status: 'ready' }]
+    await t.emit(DRIVE.driveState, { sharing_id: 'team', instance: ACME, name: 'Team', file_ids: [], at: at(5), members: ok })
+    expect(t.docs.roleOf('S', 'bob')).toBe('editor')
+    const calls = t.docs.calls.length
+    await expect(t.emit(DRIVE.driveState, { sharing_id: 'team', instance: ACME, name: 'Team', file_ids: [], at: at(6), members })).rejects.toMatchObject({ name: 'MalformedEventError' })
+    expect(t.docs.calls.slice(calls).filter((c) => c.startsWith('putMembers:'))).toEqual([])
     expect(t.docs.roleOf('S', 'bob')).toBe('editor')
   })
 
