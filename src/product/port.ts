@@ -117,6 +117,8 @@ export interface Docs {
   users(): Promise<Person[]>
   /** Admin: the complete members of a grant, read at asOf; DocsError 409 when older than the last ones */
   putGrantMembers(grantId: string, members: Member[], asOf: string): Promise<MembersReport>
+  /** Admin: the complete members of every grant of a source, read at asOf. Only the grants it changes are reported: a grant with a newer list is left, one whose members stay the same takes the date only */
+  putSourceMembers(source: { kind: string; id: string }, members: Member[], asOf: string): Promise<MembersReport[]>
   /** Admin: members added to or removed from every grant of a source, at the time of the event */
   postGrantMembers(source: { kind: string; id: string }, change: { add: Member[]; remove: Member[] }, at: string): Promise<MembersReport[]>
   /** Admin: the grant of a shared drive on a document, created if missing */

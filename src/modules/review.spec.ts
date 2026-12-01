@@ -440,8 +440,30 @@ describe('the rules the first suite did not check', () => {
       { member: `https://${BOB}`, email: 'bob@example.net', read_only: false, status: 'ready' }
     ] }
     await t.emit(DRIVE.driveState, state)
-    expect(t.docs.calls.filter((c) => c.startsWith('putMembers:')).map((c) => c.split(':').at(-1))).toEqual(['bob@example.net'])
+    expect(t.docs.calls.filter((c) => c.startsWith('putSourceMembers:')).map((c) => c.split(':').at(-1))).toEqual(['bob@example.net'])
     expect(t.docs.roleOf('S', 'bob')).toBe('editor')
+  })
+
+  // S14, S16 (acceptance of 01/12): a drive of 142 documents took 35 s per state, one call and one reconcile per document
+  it('the state of a drive is one call to Docs, and brings in step only the documents whose members change', async () => {
+    const t = setup()
+    for (const id of ['A', 'B', 'C']) {
+      t.docs.addDoc(id, id, { accesses: { alice: 'owner' } })
+      t.docs.addGrant(id, { source_kind: 'shared_drive', source_id: 'team', owner_instance: ACME, role: 'editor' })
+    }
+    const bob = { member: `https://${BOB}`, email: 'bob@example.net', read_only: false, status: 'ready' }
+    const state = { sharing_id: 'team', instance: ACME, name: 'Team', file_ids: [], at: at(5), members: [bob] }
+    await t.emit(DRIVE.driveState, state)
+    expect(t.docs.calls.filter((c) => c.startsWith('putSourceMembers:'))).toHaveLength(1)
+    expect(['A', 'B', 'C'].map((id) => t.docs.roleOf(id, 'bob'))).toEqual(['editor', 'editor', 'editor'])
+
+    t.docs.addDoc('D', 'D', { accesses: { alice: 'owner' } })
+    t.docs.addGrant('D', { source_kind: 'shared_drive', source_id: 'team', owner_instance: ACME, role: 'editor' })
+    const calls = t.docs.calls.length
+    await t.emit(DRIVE.driveState, { ...state, at: at(6) })
+    const within = t.docs.calls.slice(calls).filter((c) => c.startsWith('entryPoints:')).map((c) => c.split('@').at(-1))
+    expect(new Set(within)).toEqual(new Set(['D']))
+    expect(t.docs.roleOf('D', 'bob')).toBe('editor')
   })
 
   // The state is the full list: leaving out a member who should be there takes the document away from her
@@ -458,22 +480,18 @@ describe('the rules the first suite did not check', () => {
     expect(t.docs.roleOf('S', 'bob')).toBe('editor')
     const calls = t.docs.calls.length
     await expect(t.emit(DRIVE.driveState, { sharing_id: 'team', instance: ACME, name: 'Team', file_ids: [], at: at(6), members })).rejects.toMatchObject({ name: 'MalformedEventError' })
-    expect(t.docs.calls.slice(calls).filter((c) => c.startsWith('putMembers:'))).toEqual([])
+    expect(t.docs.calls.slice(calls).filter((c) => c.startsWith('putSourceMembers:'))).toEqual([])
     expect(t.docs.roleOf('S', 'bob')).toBe('editor')
   })
 
-  it('a grant that is gone when the state of its drive arrives is skipped, any other error is not', async () => {
+  it('a state of a drive Docs fails to take is redelivered', async () => {
     const t = setup()
     t.docs.addDoc('S', 'S', { accesses: { alice: 'owner' } })
     t.docs.addGrant('S', { source_kind: 'shared_drive', source_id: 'team', owner_instance: ACME, role: 'editor' })
     const state = { sharing_id: 'team', instance: ACME, name: 'Team', file_ids: [], members: [{ member: `https://${BOB}`, email: 'Bob@Example.net', read_only: false, status: 'ready' }], at: at(5) }
     await t.emit(DRIVE.driveState, state)
     expect(t.docs.calls.some((c) => c.endsWith(':bob@example.net'))).toBe(true)
-    t.docs.putGrantMembers = async () => {
-      throw new DocsError(404, 'gone')
-    }
-    await expect(t.emit(DRIVE.driveState, state)).resolves.toBeUndefined()
-    t.docs.putGrantMembers = async () => {
+    t.docs.putSourceMembers = async () => {
       throw new DocsError(500, 'boom')
     }
     await expect(t.emit(DRIVE.driveState, state)).rejects.toMatchObject({ status: 500 })
