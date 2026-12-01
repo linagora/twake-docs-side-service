@@ -173,8 +173,10 @@ export const driveRoutes = (deps: {
       }
       // The key names the copy of another document, or of another person: the file no longer points to its source
       if (err instanceof DocsError && err.status === 409 && err.reason === 'key_mismatch') return refused('key_mismatch')
+      // Docs refusing is final, with or without an author (MOV-21). A 403 without its reason is not Docs (an
+      // ingress, a proxy): retried, and the copy left alone
+      if (err instanceof DocsError && err.status === 403 && err.reason === 'forbidden') return refused('forbidden')
       if (!(f.author && err instanceof DocsError)) throw err
-      if (err.status === 403) return refused('forbidden')
       if (!(err.status === 404 && err.reason === 'no_user')) throw err
       // Docs has no account for her instance. The copy is made in the name of the owner of the source, and only when
       // the drive of the file already holds a grant on the source and the copy lands in that same drive.

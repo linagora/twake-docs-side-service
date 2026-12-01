@@ -548,7 +548,8 @@ describe('a member of a drive acts with her own rights, not the owner of the dri
     expect(t.docs.roleOf(copy, 'owen')).toBe(null)
     const refused = world({ alice: 'owner', owen: 'reader', bob: 'reader' })
     refused.docs.copy = async () => {
-      throw new DocsError(403, 'forbidden', undefined, true)
+      // As Docs answers: {"applied": false, "reason": "forbidden"}
+      throw new DocsError(403, 'forbidden', 'forbidden', true)
     }
     await refused.emit(DRIVE.fileCopied, onPointer(DRIVE.fileCopied, 'bob', { metadata: { externalId: 'D', externalCopyOf: 'o' } }))
     expect(refused.stack.sent).toEqual([expect.objectContaining({ op: 'trash', fileId: 'p' })])
@@ -629,6 +630,30 @@ describe('the review of the second QA lot (30/11)', () => {
     // Nina has no account: the copy falls back to the name of alice, owner of S
     await t.emit(DRIVE.fileCopied, { id: 'c1', instance: ACME, name: 'S (copie).docs-note', metadata: { externalId: 'S', externalCopyOf: 'o' }, author: { instance: 'nina.example.net', email: 'nina@example.net' }, drive_id: 'team', drive_name: 'Team', written_by: 'drive', updated_at: at(1) })
     expect(t.stack.sent).toEqual([expect.objectContaining({ op: 'trash', fileId: 'c1' })])
+  })
+})
+
+describe('the third twake-qa run (01/12)', () => {
+  // MOV-21: a refusal is final, retried it ended in the dead letter queue 14 minutes later
+  it('a copy Docs forbids without an author goes to the trash at once', async () => {
+    const t = setup()
+    t.docs.addDoc('S', 'S', { accesses: { alice: 'owner' } })
+    t.docs.copy = async () => {
+      throw new DocsError(403, 'forbidden', 'forbidden', true)
+    }
+    await expect(t.emit(DRIVE.fileCopied, { id: 'c2', instance: ALICE, name: 'S (2).docs-note', metadata: { externalId: 'S', externalCopyOf: 'o' }, actor: { sub: 'alice' }, written_by: 'drive', updated_at: at(1) })).resolves.toBeUndefined()
+    expect(t.stack.sent).toEqual([expect.objectContaining({ op: 'trash', fileId: 'c2' })])
+  })
+
+  // A 403 that is not Docs refusing (an ingress, a proxy, a firewall page) is no answer: retried, the copy untouched
+  it('a 403 without the reason of Docs is thrown back and the copy is left alone', async () => {
+    const t = setup()
+    t.docs.addDoc('S', 'S', { accesses: { alice: 'owner' } })
+    t.docs.copy = async () => {
+      throw new DocsError(403, 'POST /copies/: 403 <html>Forbidden</html>')
+    }
+    await expect(t.emit(DRIVE.fileCopied, { id: 'c3', instance: ALICE, name: 'S (3).docs-note', metadata: { externalId: 'S', externalCopyOf: 'o' }, actor: { sub: 'alice' }, written_by: 'drive', updated_at: at(1) })).rejects.toMatchObject({ status: 403 })
+    expect(t.stack.sent).toEqual([])
   })
 })
 
