@@ -14,7 +14,7 @@ describe('the resynchronisation of a scheduled job', () => {
     const resync = (failures: number): Resync => ({
       run: async () => {
         calls.push('run')
-        return { people: 3, grants: 1, failures }
+        return { people: 3, grants: 1, restored: 0, failures }
       }
     })
     expect(await runOnce({ resync: resync(0), connection, logger })).toBe(0)
@@ -30,7 +30,7 @@ describe('the resynchronisation of a scheduled job', () => {
     const timers = () => process.getActiveResourcesInfo().filter((r) => r === 'Timeout').length
     const before = timers()
     const stuck = { connect: async () => {}, stop: () => new Promise<void>(() => {}) }
-    const resync: Resync = { run: async () => ({ people: 0, grants: 0, failures: 0 }) }
+    const resync: Resync = { run: async () => ({ people: 0, grants: 0, restored: 0, failures: 0 }) }
     const started = Date.now()
     expect(await runOnce({ resync, connection: stuck, logger, closeTimeoutMs: 50 })).toBe(0)
     expect(Date.now() - started).toBeLessThan(1000)

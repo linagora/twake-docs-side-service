@@ -1,4 +1,4 @@
-import type { DocSummary, Docs, DocumentInfo, EntryPoints, Grant, MembersReport, Person, Role } from './port.ts'
+import type { DocSummary, Docs, DocumentInfo, EntryPoints, Grant, MembersReport, Person, RecomputeReport, Role } from './port.ts'
 import { DocsError } from './port.ts'
 import { segment } from '../infra/segment.ts'
 
@@ -100,6 +100,7 @@ export const createDocsClient = (options: {
       })
       return documents
     },
+    recomputeGrantAccesses: (after, limit) => call<RecomputeReport>('POST', admin('/grants/recompute/'), { after, limit }),
     async postGrantMembers(source, change, at) {
       const { documents } = await call<{ documents: MembersReport[] }>('POST', admin('/grants/members/'), {
         source_kind: source.kind,

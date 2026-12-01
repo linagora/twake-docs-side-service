@@ -6,7 +6,7 @@ import type { Pointers } from '../pointers/reconcile.ts'
 
 export interface Resync {
   /** Bring every pointer and every grant back to what the sources say: the net under lost events. */
-  run(): Promise<{ people: number; grants: number; failures: number }>
+  run(): Promise<{ people: number; grants: number; restored: number; failures: number }>
 }
 
 /**
@@ -36,6 +36,22 @@ export const createResync = (deps: { docs: Docs; pointers: Pointers; grants: Gra
           logger.warn({ grantId: grant.id, err: (err as Error).message }, 'resync: grant failed')
         }
       }
+      // A state of a drive that changes no member recomputes nothing: an access changed outside the grants comes back here
+      const accesses = { documents: 0, restored: 0, removed: 0 }
+      try {
+        let after: string | null = null
+        do {
+          const page = await docs.recomputeGrantAccesses(after, Math.min(batchSize, 200))
+          accesses.documents += page.documents
+          accesses.restored += page.restored
+          accesses.removed += page.removed
+          after = page.next
+        } while (after)
+      } catch (err) {
+        failures++
+        logger.warn({ ...accesses, err: (err as Error).message }, 'resync: accesses of the grants failed')
+      }
+      logger.info(accesses, 'resync: accesses of the grants recomputed')
       const people = await docs.users()
       // A batch that fails does not stop the others
       for (const batch of chunk(people, batchSize)) {
@@ -46,7 +62,7 @@ export const createResync = (deps: { docs: Docs; pointers: Pointers; grants: Gra
           logger.warn({ people: batch.length, err: (err as Error).message }, 'resync: pointers failed')
         }
       }
-      const report = { people: people.length, grants: all.length, failures }
+      const report = { people: people.length, grants: all.length, restored: accesses.restored, failures }
       logger.info(report, 'resync done')
       return report
     }
