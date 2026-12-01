@@ -100,7 +100,8 @@ export interface Gesture {
   authorInstance?: string
   /** Move: the sharing id of the drive left, and the drive arrived in */
   left?: string
-  arrived?: { source_id: string; owner_instance: string; name: string }
+  /** With the members of the drive entered, read at members_as_of, when the stack gives them */
+  arrived?: { source_id: string; owner_instance: string; name: string; members?: Member[]; members_as_of?: string }
 }
 
 export type GestureResult = 'applied' | 'stale' | 'forbidden' | 'gone'

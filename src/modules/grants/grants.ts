@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { Logger } from 'pino'
+import { z } from 'zod'
 import type { Directory } from '../../directory/directory.ts'
 import type { Docs, Grant, Member, MembersReport, Person } from '../../product/port.ts'
 import { DocsError } from '../../product/port.ts'
@@ -20,10 +21,27 @@ const who = (p: Person): Who => ({ sub: p.sub, email: p.email, instance: p.workp
 /** The people whose access a members change touched. */
 export const touched = (reports: MembersReport[]): Who[] => reports.flatMap((r) => [...r.changed, ...r.removed]).map(who)
 
+const stateMember = z.object({ member: z.string().min(1), email: z.string().optional(), read_only: z.boolean().optional(), status: z.string().optional() })
+/** Invited by e-mail, pending or revoked: no instance yet, and no access to give */
+const notYetMember = z.object({ member: z.literal('').optional(), status: z.string().refine((s) => s !== 'ready' && s !== 'owner') })
+type StateMember = z.infer<typeof stateMember>
+
+/**
+ * The members of a drive as its owner names them, in sharing.drive.state and in a move into the drive. The full
+ * list: a member left out would lose the document, so only one not yet in the drive may be.
+ */
+export const driveMemberList = z.array(z.union([stateMember, notYetMember])).transform((all) => all.filter((m): m is StateMember => !!m.member))
+
+/** The members of a drive Docs gives the documents of the drive to: the owner too, she sees them there */
+export const docsMembersOf = (members: StateMember[]): Member[] =>
+  members
+    .filter((m) => (m.status === 'ready' || m.status === 'owner') && m.email)
+    .map((m) => ({ email: m.email!.toLowerCase(), workplace_fqdn: hostOf(m.member), read_only: m.read_only ?? false }))
+
 /** A shared drive as its owner holds it: the data of a sharing.drive.state event. */
 export interface DriveState {
   sharing_id: string
-  members: { member: string; email?: string; read_only?: boolean; status?: string }[]
+  members: StateMember[]
   at: string
 }
 
@@ -74,10 +92,7 @@ export const createGrants = (deps: { docs: Docs; stack: Stack; directory: Direct
   }
 
   const driveState = async (state: DriveState) => {
-    const members = state.members
-      // The owner of the drive is a member like the others: she sees its documents there
-      .filter((m) => (m.status === 'ready' || m.status === 'owner') && m.email)
-      .map((m) => ({ email: m.email!.toLowerCase(), workplace_fqdn: hostOf(m.member), read_only: m.read_only ?? false }))
+    const members = docsMembersOf(state.members)
     // A member already holding a personal pointer sees the document in the drive now (S2)
     const alsoReconcile = members.map((m) => ({ sub: null, email: m.email, instance: m.workplace_fqdn }))
     for (const grant of await docs.grants({ kind: 'shared_drive', id: state.sharing_id })) {

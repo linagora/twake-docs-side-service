@@ -6,7 +6,7 @@ import { DRIVE, PLATFORM } from '../events/topology.ts'
 import type { Docs, Member } from '../product/port.ts'
 import { DocsError } from '../product/port.ts'
 import { parse } from './docs-events.ts'
-import { groupDocId, hostOf, touched, type Grants } from './grants/grants.ts'
+import { driveMemberList, groupDocId, hostOf, touched, type Grants } from './grants/grants.ts'
 import type { Pointers, Who } from './pointers/reconcile.ts'
 import { buildLanguageMapper } from './settings/language.ts'
 
@@ -48,15 +48,10 @@ const driveMember = z.object({
   status: z.string().optional()
 })
 
-const stateMember = z.object({ member: z.string().min(1), email: z.string().optional(), read_only: z.boolean().optional(), status: z.string().optional() })
-/** Invited by e-mail, pending or revoked: no instance yet, and no access to give */
-const notYetMember = z.object({ member: z.literal('').optional(), status: z.string().refine((s) => s !== 'ready' && s !== 'owner') })
-
 /** The reply of the stack to drive.sharing.describe */
 const driveState = z.object({
   sharing_id: z.string().min(1),
-  // The full list: a member left out would lose the document, so only one not yet in the drive may be
-  members: z.array(z.union([stateMember, notYetMember])).transform((all) => all.filter((m): m is z.infer<typeof stateMember> => !!m.member)),
+  members: driveMemberList,
   at: z.string().min(1)
 })
 

@@ -5,6 +5,7 @@ import type { Handler } from '../events/router.ts'
 import type { Docs, Gesture, GestureResult } from '../product/port.ts'
 import { DocsError } from '../product/port.ts'
 import { documentOf, parse } from './docs-events.ts'
+import { docsMembersOf, driveMemberList } from './grants/grants.ts'
 import { pointerName, titleOf, type PointerOptions, type Pointers } from './pointers/reconcile.ts'
 
 const file = z.object({
@@ -18,6 +19,9 @@ const file = z.object({
   actor: z.object({ sub: z.string().min(1), email: z.string().optional() }).optional(),
   drive_id: z.string().optional(),
   drive_name: z.string().optional(),
+  /** On a move into another drive, its members as the stack read them at drive_members_at */
+  drive_members: driveMemberList.optional(),
+  drive_members_at: z.iso.datetime({ offset: true }).optional(),
   /** The member of the drive of the owner who wrote, absent when it is the owner herself or the service */
   author: z.object({ instance: z.string(), email: z.string().optional() }).optional(),
   updated_at: z.iso.datetime({ offset: true }).optional(),
@@ -33,6 +37,10 @@ const UNPROVEN_RETRY_MS = 10_000
 type FileData = z.infer<typeof file>
 /** With the date of the gesture: the stack's, else the time of the event, else now */
 type FileEvent = FileData & { updated_at: string }
+
+/** The members of the drive a move enters, for Docs to give them the document at once (MOV-22); none from a stack of before */
+const arrivalMembers = (f: FileData) =>
+  f.drive_members && f.drive_members_at ? { members: docsMembersOf(f.drive_members), members_as_of: f.drive_members_at } : {}
 
 const meta = (f: FileData, key: string): string | null => {
   const v = f.metadata?.[key]
@@ -270,7 +278,7 @@ export const driveRoutes = (deps: {
           sub: f.actor?.sub,
           ...authorOf(f),
           left: left ?? undefined,
-          arrived: arrived ? { source_id: arrived, owner_instance: f.instance, name: f.drive_name || arrived } : undefined
+          arrived: arrived ? { source_id: arrived, owner_instance: f.instance, name: f.drive_name || arrived, ...arrivalMembers(f) } : undefined
         })
       } catch (err) {
         if (!(err instanceof DocsError && err.status === 403 && err.reason === 'unproven')) throw err

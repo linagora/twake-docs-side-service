@@ -570,6 +570,46 @@ describe('stories, without a database', () => {
     expect(t.docs.grantsById.size).toBe(0)
   })
 
+  // MOV-22: the members of the drive entered come with the move, Docs gives them the document at once
+  describe('a move between two drives', () => {
+    const setupMove = async () => {
+      for (const p of ['frank', 'gina', 'erin']) t.docs.addUser(p, `${p}@example.net`)
+      t.docs.addDoc('X', 'X', { accesses: { alice: 'owner' } })
+      const team = t.docs.addGrant('X', { source_kind: 'shared_drive', source_id: 'team', owner_instance: ACME, role: 'editor' })
+      await t.docs.putGrantMembers(team, [{ email: 'frank@example.net' }, { email: 'gina@example.net' }], at(0))
+      expect(t.docs.roleOf('X', 'frank')).toBe('editor')
+    }
+    const move = (extra: object) => ({ id: 'x', instance: ACME, name: 'X.docs-note', metadata: { externalId: 'X', externalRole: 'owner' }, drive_id: 'projet', drive_name: 'Projet', actor: { sub: 'alice' }, from: { id: 'x', instance: ACME, dir_id: 'root', drive_id: 'team' }, updated_at: at(2), ...extra })
+
+    it('gives the document to the members of the drive entered at once', async () => {
+      await setupMove()
+      await t.emit(DRIVE.fileMoved, move({
+        drive_members_at: at(1),
+        drive_members: [
+          { member: 'https://frank.example.net', email: 'frank@example.net', read_only: false, status: 'ready' },
+          { member: 'https://erin.example.net', email: 'erin@example.net', read_only: true, status: 'ready' },
+          { email: 'pending@example.net', status: 'mail-not-sent' }
+        ]
+      }))
+      expect(t.docs.roleOf('X', 'frank')).toBe('editor')
+      expect(t.docs.roleOf('X', 'erin')).toBe('reader')
+      expect(t.docs.roleOf('X', 'gina')).toBe(null)
+    })
+
+    it('without the members, as a stack of before sends it, waits for the state of the drive', async () => {
+      await setupMove()
+      await t.emit(DRIVE.fileMoved, move({}))
+      expect(t.docs.roleOf('X', 'erin')).toBe(null)
+      expect([...t.docs.grantsById.values()].map((g) => g.source_id)).toEqual(['projet'])
+    })
+
+    it('a malformed list of members is a malformed move', async () => {
+      await setupMove()
+      await expect(t.emit(DRIVE.fileMoved, move({ drive_members_at: at(1), drive_members: [{ email: 'erin@example.net', status: 'ready' }] }))).rejects.toMatchObject({ name: 'MalformedEventError' })
+      expect(t.docs.roleOf('X', 'frank')).toBe('editor')
+    })
+  })
+
   it('gestures delivered after a pause of the service, in the reverse order, end where they would have in order', async () => {
     t.docs.addDoc('P', 'Zero', { accesses: { alice: 'owner' } })
     await t.emit(DOCS.accessCreated, access('P', 'alice'))
