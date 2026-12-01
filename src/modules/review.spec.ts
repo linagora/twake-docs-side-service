@@ -461,8 +461,10 @@ describe('the rules the first suite did not check', () => {
     t.docs.addGrant('D', { source_kind: 'shared_drive', source_id: 'team', owner_instance: ACME, role: 'editor' })
     const calls = t.docs.calls.length
     await t.emit(DRIVE.driveState, { ...state, at: at(6) })
-    const within = t.docs.calls.slice(calls).filter((c) => c.startsWith('entryPoints:')).map((c) => c.split('@').at(-1))
-    expect(new Set(within)).toEqual(new Set(['D']))
+    const reads = t.docs.calls.slice(calls).filter((c) => c.startsWith('entryPoints:'))
+    // Within a document: only the new one; then one sync of the members of the drive, whatever the reports (S2)
+    expect(reads.filter((c) => c.endsWith('@D')).length).toBeGreaterThan(0)
+    expect(reads.filter((c) => !c.endsWith('@D'))).toEqual(['entryPoints:bob@example.net', 'entryPoints:bob@example.net'])
     expect(t.docs.roleOf('D', 'bob')).toBe('editor')
   })
 

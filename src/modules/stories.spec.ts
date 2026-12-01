@@ -182,6 +182,21 @@ describe('stories, without a database', () => {
     expect(t.stack.names(BOB)).toEqual([])
   })
 
+  // S2, review of eb98bc1: a grant born with its members (a move between drives, MOV-22) gets the same list from the next state
+  it('a state that changes no member still takes the personal pointer of a member who sees the document in the drive', async () => {
+    t.docs.addDoc('S', 'S', { accesses: { alice: 'owner', bob: 'editor' } })
+    t.stack.put(BOB, { externalId: 'S', name: 'S.docs-note' })
+    const grantId = t.docs.addGrant('S', { source_kind: 'shared_drive', source_id: 'team', owner_instance: ACME, role: 'editor' })
+    const bob = { member: `https://${BOB}`, email: 'bob@example.net', read_only: false, status: 'ready' }
+    await t.docs.putGrantMembers(grantId, [{ email: 'bob@example.net', workplace_fqdn: BOB }], at(5))
+    expect(t.stack.names(BOB)).toEqual(['S.docs-note'])
+
+    await t.emit(DRIVE.driveState, { sharing_id: 'team', instance: ACME, name: 'Team', file_ids: [], at: at(6), members: [bob] })
+
+    expect(t.docs.calls.filter((c) => c.startsWith('putSourceMembers:'))).toHaveLength(1)
+    expect(t.stack.names(BOB)).toEqual([])
+  })
+
   it('the first grant of a drive asks the stack for its members, and the answer gives them their access', async () => {
     t.docs.addDoc('S', 'S', { accesses: { alice: 'owner' } })
     t.stack.addDrive(ACME, {
