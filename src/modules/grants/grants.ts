@@ -93,12 +93,12 @@ export const createGrants = (deps: { docs: Docs; stack: Stack; directory: Direct
 
   const driveState = async (state: DriveState) => {
     const members = docsMembersOf(state.members)
-    // A member already holding a personal pointer sees the document in the drive now (S2)
-    const alsoReconcile: Who[] = members.map((m) => ({ sub: null, email: m.email, instance: m.workplace_fqdn }))
-    // Docs reports only the documents whose members the state changes: the others are already in step
-    for (const report of await docs.putSourceMembers({ kind: 'shared_drive', id: state.sharing_id }, members, state.at)) {
-      await pointers.reconcile([...touched([report]), ...alsoReconcile], report.document_id)
-    }
+    // Docs reports only the documents whose members the state changes
+    const reports = await docs.putSourceMembers({ kind: 'shared_drive', id: state.sharing_id }, members, state.at)
+    for (const report of reports) await pointers.reconcile(touched([report]), report.document_id)
+    // A member already holding a personal pointer sees the document in the drive now (S2), also on a grant
+    // born with its members (a move between drives) that no report names: one sync of the members, whatever the reports
+    await pointers.reconcile(members.map((m) => ({ sub: null, email: m.email, instance: m.workplace_fqdn })))
   }
 
   return { sync, driveState }
