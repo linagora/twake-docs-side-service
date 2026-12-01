@@ -19,8 +19,8 @@ const file = z.object({
   actor: z.object({ sub: z.string().min(1), email: z.string().optional() }).optional(),
   drive_id: z.string().optional(),
   drive_name: z.string().optional(),
-  /** On a move into another drive, its members as the stack read them at drive_members_at */
-  drive_members: driveMemberList.optional(),
+  /** On a move into another drive, its members as the stack read them at drive_members_at: read apart, the move must not depend on them */
+  drive_members: z.unknown().optional(),
   drive_members_at: z.iso.datetime({ offset: true }).optional(),
   /** The member of the drive of the owner who wrote, absent when it is the owner herself or the service */
   author: z.object({ instance: z.string(), email: z.string().optional() }).optional(),
@@ -38,9 +38,19 @@ type FileData = z.infer<typeof file>
 /** With the date of the gesture: the stack's, else the time of the event, else now */
 type FileEvent = FileData & { updated_at: string }
 
-/** The members of the drive a move enters, for Docs to give them the document at once (MOV-22); none from a stack of before */
-const arrivalMembers = (f: FileData) =>
-  f.drive_members && f.drive_members_at ? { members: docsMembersOf(f.drive_members), members_as_of: f.drive_members_at } : {}
+/**
+ * The members of the drive a move enters, for Docs to give them the document at once (MOV-22); none from a stack of
+ * before. A malformed list is left out: the move goes without it, and the state of the drive brings the members.
+ */
+const arrivalMembers = (f: FileData, logger: Logger) => {
+  if (f.drive_members === undefined || !f.drive_members_at) return {}
+  const list = driveMemberList.safeParse(f.drive_members)
+  if (!list.success) {
+    logger.warn({ fileId: f.id, driveId: f.drive_id }, 'malformed members of the drive entered: the move goes without them')
+    return {}
+  }
+  return { members: docsMembersOf(list.data), members_as_of: f.drive_members_at }
+}
 
 const meta = (f: FileData, key: string): string | null => {
   const v = f.metadata?.[key]
@@ -278,7 +288,7 @@ export const driveRoutes = (deps: {
           sub: f.actor?.sub,
           ...authorOf(f),
           left: left ?? undefined,
-          arrived: arrived ? { source_id: arrived, owner_instance: f.instance, name: f.drive_name || arrived, ...arrivalMembers(f) } : undefined
+          arrived: arrived ? { source_id: arrived, owner_instance: f.instance, name: f.drive_name || arrived, ...arrivalMembers(f, logger) } : undefined
         })
       } catch (err) {
         if (!(err instanceof DocsError && err.status === 403 && err.reason === 'unproven')) throw err

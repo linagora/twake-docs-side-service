@@ -330,11 +330,20 @@ export class FakeDocs implements Docs {
         if (grant.document_id === documentId && g.left && grant.source_kind === 'shared_drive' && grant.source_id === g.left) this.grantsById.delete(grant.id)
       }
       if (g.arrived && ![...this.grantsById.values()].some((x) => x.document_id === documentId && x.source_id === g.arrived!.source_id)) {
-        const id = this.addGrant(documentId, { source_kind: 'shared_drive', source_id: g.arrived.source_id, owner_instance: g.arrived.owner_instance, name: g.arrived.name, role: 'editor' })
-        // As Docs: the members the move carries are the first list of the grant
-        const grant = this.grantsById.get(id)!
-        for (const m of g.arrived.members ?? []) grant.members.set(m.email.toLowerCase(), { ...m, email: m.email.toLowerCase(), at: g.arrived.members_as_of!, removed: false })
-        if (g.arrived.members_as_of) grant.membersAsOf = g.arrived.members_as_of
+        this.addGrant(documentId, { source_kind: 'shared_drive', source_id: g.arrived.source_id, owner_instance: g.arrived.owner_instance, name: g.arrived.name, role: 'editor' })
+      }
+      // As Docs: the members the move carries are the complete list of the grant at their date, unless it has a newer one
+      const entered = g.arrived && [...this.grantsById.values()].find((x) => x.document_id === documentId && x.source_id === g.arrived!.source_id)
+      const asOf = g.arrived?.members_as_of
+      if (entered && asOf && !(entered.membersAsOf && asOf < entered.membersAsOf)) {
+        entered.membersAsOf = asOf
+        const listed = new Set((g.arrived!.members ?? []).map((m) => m.email.toLowerCase()))
+        for (const [email, m] of entered.members) if (!listed.has(email) && m.at < asOf) m.removed = true
+        for (const m of g.arrived!.members ?? []) {
+          const existing = entered.members.get(m.email.toLowerCase())
+          if (existing && existing.at > asOf) continue
+          entered.members.set(m.email.toLowerCase(), { ...m, email: m.email.toLowerCase(), at: asOf, removed: false })
+        }
       }
       this.recompute(documentId)
     }

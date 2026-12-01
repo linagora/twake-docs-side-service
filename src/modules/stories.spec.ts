@@ -603,9 +603,19 @@ describe('stories, without a database', () => {
       expect([...t.docs.grantsById.values()].map((g) => g.source_id)).toEqual(['projet'])
     })
 
-    it('a malformed list of members is a malformed move', async () => {
+    it('a malformed list of members is left out, the move is not', async () => {
       await setupMove()
-      await expect(t.emit(DRIVE.fileMoved, move({ drive_members_at: at(1), drive_members: [{ email: 'erin@example.net', status: 'ready' }] }))).rejects.toMatchObject({ name: 'MalformedEventError' })
+      await t.emit(DRIVE.fileMoved, move({ drive_members_at: at(1), drive_members: [{ email: 'erin@example.net', status: 'ready' }] }))
+      expect([...t.docs.grantsById.values()].map((g) => g.source_id)).toEqual(['projet'])
+      expect(t.docs.roleOf('X', 'erin')).toBe(null)
+    })
+
+    it('a list older than the one the grant entered has changes nothing', async () => {
+      await setupMove()
+      const projet = t.docs.addGrant('X', { source_kind: 'shared_drive', source_id: 'projet', owner_instance: ACME, role: 'editor' })
+      await t.docs.putGrantMembers(projet, [{ email: 'frank@example.net' }], at(5))
+      await t.emit(DRIVE.fileMoved, move({ drive_members_at: at(1), drive_members: [{ member: 'https://erin.example.net', email: 'erin@example.net', status: 'ready' }] }))
+      expect(t.docs.roleOf('X', 'erin')).toBe(null)
       expect(t.docs.roleOf('X', 'frank')).toBe('editor')
     })
   })
