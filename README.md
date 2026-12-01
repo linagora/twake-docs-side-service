@@ -45,4 +45,8 @@ Optional, with their defaults in `src/config.ts`:
 
 ## Checks
 
-`npm run check` runs the types, the tests and the build.
+`npm run check` runs the types, the tests and the build. The CI runs it on every pull request.
+
+## Image
+
+`ghcr.io/linagora/twake-docs-side-service`, built from the `Dockerfile`: `latest` on each push to `main`, and the tag name on each `v*` tag.
