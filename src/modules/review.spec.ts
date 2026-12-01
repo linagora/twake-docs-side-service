@@ -760,6 +760,7 @@ describe('the paths of the clients (fuzz of 30/11, 10 and 12-minor)', () => {
     const directory = createDirectory({ ldapRestUrl: 'http://ldap', ldapRestToken: 't', fetch })
     await expect(directory.groupMembers('..', 'g')).rejects.toThrow()
     await expect(directory.groupMembers('acme', '.')).rejects.toThrow()
+    await expect(directory.groupMembers('acme', '..')).rejects.toMatchObject({ name: 'MalformedEventError' })
     expect(urls).toEqual([])
   })
 })
