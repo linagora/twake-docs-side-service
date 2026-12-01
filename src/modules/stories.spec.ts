@@ -205,6 +205,14 @@ describe('stories, without a database', () => {
     // They see the document in the drive: no pointer of their own
     expect(t.stack.names(BOB)).toEqual([])
     expect(t.stack.names(ERIN)).toEqual([])
+
+    // An access removed outside the grants: the same state again changes nothing, the night gives it back
+    t.docs.docs.get('S')!.accesses.delete('bob')
+    await t.emit(DOCS.grantCreated, { document_id: 'S', grant_id: grantId, source_kind: 'shared_drive', source_id: 'team', owner_instance: ACME, role: 'editor' })
+    await t.answer()
+    expect(t.docs.roleOf('S', 'bob')).toBe(null)
+    expect(await t.resync.run()).toMatchObject({ failures: 0, restored: 1 })
+    expect(t.docs.roleOf('S', 'bob')).toBe('editor')
   })
 
   it('the owner of a drive is a member of it: a document a member made there keeps its pointer in the drive, and she gets no second one', async () => {
@@ -671,6 +679,23 @@ describe('batches and the resynchronisation', () => {
     expect(t.stack.batches).toBeGreaterThanOrEqual(2)
     // Two batches of people, each read twice: the second time just before the commands are published
     expect(t.docs.calls.filter((c) => c.startsWith('entryPoints:')).length).toBe(4)
+  })
+
+  it('the night recomputes the accesses of the grants by batches, and a failure there does not stop the pointers', async () => {
+    const t = setup(2)
+    for (const id of ['A', 'B', 'C']) {
+      t.docs.addDoc(id, id, { accesses: { alice: 'owner' } })
+      t.docs.addGrant(id, { source_kind: 'group', source_id: 'rh', organization_id: 'acme', external_id: 'rh', role: 'reader' })
+    }
+    await t.resync.run()
+    expect(t.docs.calls.filter((c) => c.startsWith('recompute:'))).toEqual(['recompute::2', 'recompute:B:2'])
+
+    t.docs.recomputeGrantAccesses = async () => {
+      throw new DocsError(503, 'down')
+    }
+    const report = await t.resync.run()
+    expect(report.failures).toBe(1)
+    expect(t.stack.names(ALICE)).toEqual(['A.docs-note', 'B.docs-note', 'C.docs-note'])
   })
 
   it('the sync keeps a pointer written after its read, and leaves the pointers of a drive the person owns', async () => {

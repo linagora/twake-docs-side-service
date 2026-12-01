@@ -262,6 +262,20 @@ export class FakeDocs implements Docs {
     return reports
   }
 
+  async recomputeGrantAccesses(after: string | null, limit: number) {
+    this.calls.push(`recompute:${after ?? ''}:${limit}`)
+    const ids = [...new Set([...this.grantsById.values()].map((g) => g.document_id))].sort().filter((id) => !after || id > after)
+    const batch = ids.slice(0, limit)
+    let restored = 0
+    let removed = 0
+    for (const id of batch) {
+      const report = this.recompute(id)
+      restored += report.changed.length
+      removed += report.removed.length
+    }
+    return { documents: batch.length, restored, removed, next: batch.length === limit ? batch.at(-1)! : null }
+  }
+
   async postGrantMembers(source: { kind: string; id: string }, change: { add: Member[]; remove: Member[] }, at: string) {
     this.calls.push(`postMembers:${source.id}:+${change.add.map((m) => m.email).join(',')}-${change.remove.map((m) => m.email).join(',')}`)
     const reports: MembersReport[] = []

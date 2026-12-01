@@ -80,6 +80,13 @@ export interface MembersReport {
   removed: Person[]
 }
 
+export interface RecomputeReport {
+  documents: number
+  restored: number
+  removed: number
+  next: string | null
+}
+
 /** What Docs gives on behalf of a person, through its own API. */
 export interface DocSummary {
   id: string
@@ -119,6 +126,8 @@ export interface Docs {
   putGrantMembers(grantId: string, members: Member[], asOf: string): Promise<MembersReport>
   /** Admin: the complete members of every grant of a source, read at asOf. Only the grants it changes are reported: a grant with a newer list is left, one whose members stay the same takes the date only */
   putSourceMembers(source: { kind: string; id: string }, members: Member[], asOf: string): Promise<MembersReport[]>
+  /** Admin, for the night: brings the accesses of a batch of documents with grants back to what the grants give, without e-mail; next is null at the end */
+  recomputeGrantAccesses(after: string | null, limit: number): Promise<RecomputeReport>
   /** Admin: members added to or removed from every grant of a source, at the time of the event */
   postGrantMembers(source: { kind: string; id: string }, change: { add: Member[]; remove: Member[] }, at: string): Promise<MembersReport[]>
   /** Admin: the grant of a shared drive on a document, created if missing */
