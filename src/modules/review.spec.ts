@@ -429,6 +429,22 @@ describe('the rules the first suite did not check', () => {
     expect(t.docs.people.get('bob')!.settingsAt).toBe(new Date(1_764_000_000 * 1000).toISOString())
   })
 
+  // RV-05, INH-02 (twake-qa of 01/12): a member invited by e-mail, pending or revoked, has no instance
+  it('a member without instance in the state of a drive is left aside, the others get the document', async () => {
+    const t = setup()
+    t.docs.addDoc('S', 'S', { accesses: { alice: 'owner' } })
+    t.docs.addGrant('S', { source_kind: 'shared_drive', source_id: 'team', owner_instance: ACME, role: 'editor' })
+    const state = { sharing_id: 'team', instance: ACME, name: 'Team', file_ids: [], at: at(5), members: [
+      { member: '', email: 'carol@example.net', read_only: false, status: 'revoked' },
+      { email: 'dave@example.net', read_only: false, status: 'mail-not-sent' },
+      { member: 42 },
+      { member: `https://${BOB}`, email: 'bob@example.net', read_only: false, status: 'ready' }
+    ] }
+    await t.emit(DRIVE.driveState, state)
+    expect(t.docs.calls.filter((c) => c.startsWith('putMembers:')).map((c) => c.split(':').at(-1))).toEqual(['bob@example.net'])
+    expect(t.docs.roleOf('S', 'bob')).toBe('editor')
+  })
+
   it('a grant that is gone when the state of its drive arrives is skipped, any other error is not', async () => {
     const t = setup()
     t.docs.addDoc('S', 'S', { accesses: { alice: 'owner' } })

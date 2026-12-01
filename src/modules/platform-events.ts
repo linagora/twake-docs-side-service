@@ -48,10 +48,16 @@ const driveMember = z.object({
   status: z.string().optional()
 })
 
+const stateMember = z.object({ member: z.string().min(1), email: z.string().optional(), read_only: z.boolean().optional(), status: z.string().optional() })
+
 /** The reply of the stack to drive.sharing.describe */
 const driveState = z.object({
   sharing_id: z.string().min(1),
-  members: z.array(z.object({ member: z.string().min(1), email: z.string().optional(), read_only: z.boolean().optional(), status: z.string().optional() })),
+  // A member invited by e-mail, pending or revoked, has no instance: it is left aside, not the whole drive
+  members: z.array(z.unknown()).transform((all) => all.flatMap((m) => {
+    const parsed = stateMember.safeParse(m)
+    return parsed.success ? [parsed.data] : []
+  })),
   at: z.string().min(1)
 })
 
