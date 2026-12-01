@@ -1,5 +1,5 @@
 import pino from 'pino'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { createDirectory, DirectoryError, FakeDirectory } from '../directory/directory.ts'
 import { MalformedEventError, type Incoming } from '../events/envelope.ts'
 import type { Handler } from '../events/router.ts'
@@ -10,7 +10,7 @@ import { DocsError } from '../product/port.ts'
 import { FakeStack } from '../stack/commands.ts'
 import { docsRoutes } from './docs-events.ts'
 import { driveRoutes } from './drive-events.ts'
-import { createGrants } from './grants/grants.ts'
+import { createGrants, groupDocId } from './grants/grants.ts'
 import { platformRoutes } from './platform-events.ts'
 import { createPointers, pointerName, titleOf } from './pointers/reconcile.ts'
 import { buildLanguageMapper } from './settings/language.ts'
@@ -176,8 +176,8 @@ describe('a forged pointer does not give a drive a document it cannot read (B1)'
   it('a move without actor between two drives is refused when the drive left holds no grant on the document', async () => {
     const t = setup()
     t.docs.addDoc('SECRET', 'Secret', { accesses: { alice: 'owner' } })
-    // Docs cannot prove it, and the gesture is past a minute: given up, without a grant
-    await t.emit(DRIVE.fileMoved, { id: 'f', instance: ACME, name: 'x.docs-note', metadata: { externalId: 'SECRET' }, drive_id: 'team', drive_name: 'Team', from: { id: 'f', instance: ACME, dir_id: 'a-root', drive_id: 'other' }, updated_at: at(1) })
+    // Docs cannot prove it: tried again for ten seconds, then given up, and never a grant
+    await expect(t.emit(DRIVE.fileMoved, { id: 'f', instance: ACME, name: 'x.docs-note', metadata: { externalId: 'SECRET' }, drive_id: 'team', drive_name: 'Team', from: { id: 'f', instance: ACME, dir_id: 'a-root', drive_id: 'other' }, updated_at: at(1) })).rejects.toMatchObject({ reason: 'unproven' })
     expect(grantsOf(t, 'SECRET')).toHaveLength(0)
   })
 
@@ -732,13 +732,33 @@ describe('the paths of the clients (fuzz of 30/11, 10 and 12-minor)', () => {
 })
 
 describe('the minors of the review of a86d5c5, and by_grant', () => {
-  // The batch of the grant may have read the entry points before the access went
-  // (story G3 on docs-drive): the access.deleted brings the person in step all the same
-  it('an access a grant took back is brought in step all the same', async () => {
+  it('an access a grant took back is not brought in step again, person by person', async () => {
     const t = setup()
     t.docs.addDoc('D', 'Plan', { accesses: { alice: 'owner' } })
     await t.emit(DOCS.accessDeleted, { document_id: 'D', sub: 'bob', email: 'bob@example.net', workplace_fqdn: BOB, managed: true, by_grant: true })
-    expect(t.stack.sent).toEqual(expect.arrayContaining([expect.objectContaining({ instance: BOB })]))
+    expect(t.stack.sent).toEqual([])
+  })
+
+  // Story G3 on docs-drive: erin leaves a group that gives her many documents. The batch of the group
+  // takes every pointer back by itself, after Docs has committed the change; the access.deleted that
+  // follow, marked by_grant, have nothing left to do.
+  it('a person who leaves a group loses every pointer it gave by the batch of the group alone (G3)', async () => {
+    const t = setup()
+    t.docs.addUser('erin', 'erin@example.net')
+    t.directory.groups.set('acme/rh', [{ email: 'erin@example.net', sub: 'erin', workplaceFqdn: 'erin.example.net' }])
+    const source = groupDocId('acme', 'rh')
+    const docs = ['G1', 'G2', 'G3', 'G4']
+    for (const id of docs) {
+      t.docs.addDoc(id, id, { accesses: { alice: 'owner' } })
+      const grantId = t.docs.addGrant(id, { source_kind: 'group', source_id: source, organization_id: 'acme', external_id: 'rh', role: 'reader' })
+      await t.emit(DOCS.grantCreated, { document_id: id, grant_id: grantId, source_kind: 'group', source_id: source, organization_id: 'acme', external_id: 'rh', role: 'reader' })
+    }
+    expect(t.stack.names('erin.example.net')).toHaveLength(docs.length)
+    await t.emit(PLATFORM.groupMemberRemoved, { organizationId: 'acme', id: 'rh', timestamp: '2099-01-01T00:00:00Z', members: [{ username: 'erin', email: 'erin@example.net' }] })
+    expect(t.stack.names('erin.example.net')).toEqual([])
+    const sent = t.stack.sent.length
+    for (const id of docs) await t.emit(DOCS.accessDeleted, { document_id: id, sub: 'erin', email: 'erin@example.net', workplace_fqdn: 'erin.example.net', managed: true, by_grant: true })
+    expect(t.stack.sent).toHaveLength(sent)
   })
 
   it('an id "." is a malformed event: dead lettered at once', async () => {
@@ -789,11 +809,25 @@ describe('a move Docs cannot prove yet holds a slot of the queue ten seconds at 
     await expect(unprovenMove(t, 2_000)).rejects.toMatchObject({ reason: 'unproven' })
   })
 
-  it('one older than ten seconds is given up: no grant, no pointer back, and no error that would keep it in the queue', async () => {
-    const t = world()
-    await expect(unprovenMove(t, 11_000)).resolves.toBeUndefined()
-    expect(grantsOf(t, 'D')).toEqual([])
-    expect(t.stack.sent).toEqual([])
+  // The ten seconds count from the first try of the message, not from the gesture: a queue late by
+  // minutes still gives the move its tries (review of 5543cbd)
+  it('a gesture delivered late is tried for ten seconds from its first try, then given up without a grant', async () => {
+    const start = Date.now()
+    vi.useFakeTimers({ now: start, toFake: ['Date'] })
+    try {
+      const t = world()
+      const gesture = new Date(start - 300_000).toISOString()
+      const move = () => t.emit(DRIVE.fileMoved, { id: 'p', instance: ACME, name: 'D.docs-note', metadata: { externalId: 'D' }, drive_id: 'z', drive_name: 'Z', from: { id: 'p', instance: ACME, dir_id: 'y-root', drive_id: 'y' }, written_by: 'drive', updated_at: gesture })
+      await expect(move()).rejects.toMatchObject({ reason: 'unproven' })
+      vi.setSystemTime(start + 5_000)
+      await expect(move()).rejects.toMatchObject({ reason: 'unproven' })
+      vi.setSystemTime(start + 11_000)
+      await expect(move()).resolves.toBeUndefined()
+      expect(grantsOf(t, 'D')).toEqual([])
+      expect(t.stack.sent).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

@@ -51,6 +51,8 @@ export const driveRoutes = (deps: {
   logger: Logger
 }): Record<string, Handler> => {
   const { docs, pointers, options, logger } = deps
+  /** The first try of each move Docs cannot prove yet: the queue tries it again in this process */
+  const firstTries = new Map<string, number>()
 
   const own = (f: FileData) => f.written_by === options.app
 
@@ -272,7 +274,14 @@ export const driveRoutes = (deps: {
         })
       } catch (err) {
         if (!(err instanceof DocsError && err.status === 403 && err.reason === 'unproven')) throw err
-        if (Date.now() - Date.parse(f.updated_at) < UNPROVEN_RETRY_MS) throw err
+        // From the first try of this gesture, not from its date: a late queue still gives it its tries
+        const key = `${f.instance}:${f.id}:${f.updated_at}`
+        const now = Date.now()
+        for (const [k, at] of firstTries) if (now - at > UNPROVEN_RETRY_MS * 6) firstTries.delete(k)
+        const first = firstTries.get(key) ?? now
+        firstTries.set(key, first)
+        if (now - first < UNPROVEN_RETRY_MS) throw err
+        firstTries.delete(key)
         logger.warn({ fileId: f.id, externalId, left, arrived }, 'a move Docs could not prove within ten seconds: given up, without a grant')
         return
       }
