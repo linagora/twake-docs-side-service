@@ -32,7 +32,7 @@ export const DRIVE = {
   memberAdded: 'com.twake.drive.sharing.member.added.v1',
   memberUpdated: 'com.twake.drive.sharing.member.updated.v1',
   memberRemoved: 'com.twake.drive.sharing.member.removed.v1',
-  pointerReady: 'com.twake.drive.pointer.ready.v1'
+  driveState: 'com.twake.drive.sharing.drive.state.v1'
 } as const
 
 export const PLATFORM = {

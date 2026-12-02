@@ -6,6 +6,8 @@ import { bindings, DEAD_LETTER_EXCHANGE, DELIVERY_LIMIT, QUEUE } from '../events
 import type { Publisher } from '../stack/commands.ts'
 
 export interface Consumer extends Publisher {
+  /** Connect to publish only, without consuming the queue */
+  connect(): Promise<void>
   start(): Promise<void>
   stop(): Promise<void>
   isReady(): boolean
@@ -22,6 +24,7 @@ export const createConsumer = (config: Config, router: Router, logger: Logger): 
   })
   let subscribed = false
   return {
+    connect: () => client.init(),
     async start() {
       await client.init()
       const [first, ...more] = bindings
@@ -35,6 +38,8 @@ export const createConsumer = (config: Config, router: Router, logger: Logger): 
         },
         {
           bindings: more,
+          // 1 s doubling to 60 s: the 20 attempts last about 15 minutes, under the 30 minutes of the consumer timeout of RabbitMQ
+          maxRetryDelay: 60_000,
           passiveExchanges: true,
           deadLetterExchange: DEAD_LETTER_EXCHANGE,
           queueArguments: { 'x-delivery-limit': DELIVERY_LIMIT }
@@ -48,7 +53,7 @@ export const createConsumer = (config: Config, router: Router, logger: Logger): 
       await client.close()
     },
     isReady: () => subscribed && client.isConnected(),
-    publish: (exchange, routingKey, message, options) =>
-      client.publish(exchange, routingKey, message, options)
+    // Mandatory: a command that no queue takes (the stack does not bind drive.pointer.batch yet) is an error, not a silent loss
+    publish: (exchange, routingKey, message) => client.publish(exchange, routingKey, message, { mandatory: true })
   }
 }

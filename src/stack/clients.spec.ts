@@ -1,0 +1,137 @@
+import { describe, expect, it } from 'vitest'
+import { createDirectory } from '../directory/directory.ts'
+import { createDocsClient } from '../product/api.ts'
+import { createStack } from './commands.ts'
+
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+
+describe('the stack client', () => {
+  it('publishes the commands by batches, and asks for the state of a drive', async () => {
+    const published: { exchange: string; routingKey: string; message: Record<string, unknown> }[] = []
+    const stack = createStack({
+      publisher: { publish: async (exchange, routingKey, message) => void published.push({ exchange, routingKey, message }) },
+      app: 'docs-side-service',
+      mime: 'application/vnd.twake.docs',
+      folder: 'Docs',
+      batchSize: 2
+    })
+    const item = (instance: string) => ({ op: 'remove' as const, instance, externalId: 'd', asOf: '2026-11-27T10:00:00Z' })
+    await stack.send([item('a'), item('b'), item('c')])
+    expect(published.map((p) => [p.exchange, p.routingKey, (p.message['items'] as unknown[]).length])).toEqual([
+      ['drive', 'drive.pointer.batch', 2],
+      ['drive', 'drive.pointer.batch', 1]
+    ])
+    expect(published[0]?.message).toMatchObject({ app: 'docs-side-service', mime: 'application/vnd.twake.docs', folder: 'Docs' })
+    published.length = 0
+    await stack.describe('acme.example.net:4660', 'team')
+    expect(published).toEqual([{ exchange: 'drive', routingKey: 'drive.sharing.describe', message: { instance: 'acme.example.net:4660', sharing_id: 'team' } }])
+  })
+})
+
+describe('the Docs client', () => {
+  it('reads the document of a grant as the admin routes name it', async () => {
+    const grant = { id: 'g1', document: 'doc-1', source_kind: 'group', source_id: 's', organization_id: 'acme', external_id: 'x', owner_instance: null, role: 'reader' }
+    const docs = createDocsClient({
+      baseUrl: 'http://docs',
+      token: 't',
+      fetch: async (url) =>
+        String(url).includes('/twake/grants/')
+          ? json({ results: [grant], next: null })
+          : json({ id: 'doc-1', title: 'T', parent_id: null, root_id: 'doc-1', deleted: false, owners: [], accessors: [], tree_accessors: [], grants: [grant] })
+    })
+    expect((await docs.grants({ kind: 'group', id: 's' }))[0]?.document_id).toBe('doc-1')
+    expect((await docs.document('doc-1')).grants[0]?.document_id).toBe('doc-1')
+  })
+
+  it('dates a drive grant, so that Docs refuses it after a newer move', async () => {
+    const bodies: Record<string, unknown>[] = []
+    const docs = createDocsClient({
+      baseUrl: 'http://docs',
+      token: 't',
+      fetch: async (url, init) => {
+        bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>)
+        return String(url).endsWith('/documents/doc-1/grants/') ? json({ id: 'g1' }, 201) : json({}, 404)
+      }
+    })
+    const drive = { sourceId: 'team', name: 'Team', ownerInstance: 'acme.example', role: 'editor' as const }
+    expect(await docs.poseDriveGrant('doc-1', { creationProof: 'p' }, '2026-11-29T10:00:00.000Z', drive)).toBe(true)
+    expect(bodies[0]).toMatchObject({ source_kind: 'shared_drive', source_id: 'team', creation_proof: 'p', as_of: '2026-11-29T10:00:00.000Z' })
+    await docs.poseDriveGrant('doc-1', { copyKey: 'k' }, '2026-11-29T10:00:00.000Z')
+    expect(bodies[1]).toEqual({ copy_key: 'k', as_of: '2026-11-29T10:00:00.000Z' })
+  })
+
+  it.each([
+    [403, { applied: false, reason: 'no_proof' }, false],
+    [404, { detail: 'Not found.' }, false],
+    [409, { applied: false }, false],
+    [403, { detail: 'nope' }, 'throws'],
+    [404, '<html>', 'throws'],
+    [500, {}, 'throws']
+  ])('a grant answered %i %j: %s', async (status, body, end) => {
+    const answer = () => new Response(typeof body === 'string' ? body : JSON.stringify(body), { status, headers: { 'content-type': typeof body === 'string' ? 'text/html' : 'application/json' } })
+    const docs = createDocsClient({ baseUrl: 'http://docs', token: 't', fetch: async () => answer() })
+    const posed = docs.poseDriveGrant('doc-1', { creationProof: 'p' }, '2026-11-29T10:00:00.000Z')
+    if (end === 'throws') await expect(posed).rejects.toThrow()
+    else expect(await posed).toBe(false)
+  })
+
+  it('applies a gesture in one call, and tells a missing document from a missing route', async () => {
+    const calls: { url: string; body: unknown }[] = []
+    const docs = createDocsClient({
+      baseUrl: 'http://docs',
+      token: 't',
+      fetch: async (url, init) => {
+        const body = JSON.parse(String(init?.body)) as { as_of?: string; key?: string }
+        calls.push({ url: String(url), body })
+        const u = String(url)
+        if (u.includes('/documents/gone/')) return json({ applied: false, reason: 'no_document' }, 404)
+        if (u.includes('/documents/noroute/')) return new Response('<html>Not found</html>', { status: 404 })
+        if (u.includes('/documents/stranger/')) return json({ applied: false, reason: 'no_user' }, 404)
+        if (u.endsWith('/copies/')) return body.key === 'known' ? json({ id: 'copy-1', created: false }) : json({ id: 'copy-2', created: true }, 201)
+        if (body.as_of === 'old') return json({ applied: false }, 409)
+        if (body.as_of === 'denied') return json({ applied: false, reason: 'forbidden' }, 403)
+        return json({ applied: true })
+      }
+    })
+    expect(await docs.applyGesture('doc-1', { field: 'title', asOf: 'new', sub: 'alice', title: 'T' })).toBe('applied')
+    expect(await docs.applyGesture('doc-1', { field: 'trash', asOf: 'old', sub: 'alice' })).toBe('stale')
+    expect(await docs.applyGesture('doc-1', { field: 'trash', asOf: 'denied', sub: 'alice' })).toBe('forbidden')
+    expect(await docs.applyGesture('gone', { field: 'trash', asOf: 'new', sub: 'alice' })).toBe('gone')
+    await expect(docs.applyGesture('noroute', { field: 'trash', asOf: 'new', sub: 'alice' })).rejects.toMatchObject({ status: 404 })
+    const detail = createDocsClient({ baseUrl: 'http://docs', token: 't', fetch: async () => json({ detail: 'No Document matches the given query.' }, 404) })
+    await expect(detail.entryPoints(['alice'], 'gone')).rejects.toMatchObject({ status: 404, json: true })
+    expect(calls[0]).toEqual({ url: 'http://docs/twake/documents/doc-1/gestures/apply/', body: { field: 'title', as_of: 'new', sub: 'alice', title: 'T' } })
+    expect(await docs.copy('doc-1', { key: 'known', sub: 'alice', title: 'T' })).toEqual({ id: 'copy-1', created: false })
+    expect(await docs.copy('doc-1', { key: 'new', sub: 'alice', title: 'T' })).toEqual({ id: 'copy-2', created: true })
+    expect(await docs.copy('gone', { key: 'k', sub: 'alice', title: 'T' })).toBe(null)
+    await expect(docs.copy('noroute', { key: 'k', sub: 'alice', title: 'T' })).rejects.toMatchObject({ status: 404 })
+    // A person Docs does not know yet: retried, the copy is not dropped
+    await expect(docs.copy('stranger', { key: 'k', sub: 'zoe', title: 'T' })).rejects.toMatchObject({ status: 404, reason: 'no_user' })
+    expect(calls.find((c) => c.url.endsWith('/copies/'))?.url).toBe('http://docs/twake/documents/doc-1/copies/')
+  })
+})
+
+describe('the directory', () => {
+  it('reads every page of the members of a group, and falls back on the locator', async () => {
+    const urls: string[] = []
+    const directory = createDirectory({
+      ldapRestUrl: 'http://ldap-rest/api',
+      ldapRestToken: 't',
+      locatorUrl: 'http://settings',
+      locatorToken: 'k',
+      fetch: async (url) => {
+        urls.push(String(url))
+        if (String(url).includes('locator')) return String(url).includes('nobody') ? json({}, 404) : json({ workplaceFqdn: 'bob.example.net' })
+        const page = Number(new URL(String(url)).searchParams.get('page'))
+        return json({ members: [{ uid: `u${page}`, mail: [`U${page}@example.net`], workplaceFqdn: `u${page}.example.net` }], pagination: { totalPages: 2 } })
+      }
+    })
+    expect(await directory.groupMembers('acme', 'rh')).toEqual([
+      { email: 'u1@example.net', sub: 'u1', workplaceFqdn: 'u1.example.net' },
+      { email: 'u2@example.net', sub: 'u2', workplaceFqdn: 'u2.example.net' }
+    ])
+    expect(urls[0]).toBe('http://ldap-rest/api/v1/organizations/acme/groups/rh/members?limit=1000&page=1')
+    expect(await directory.locate('bob@example.net')).toBe('bob.example.net')
+    expect(await directory.locate('nobody@example.net')).toBe(null)
+  })
+})

@@ -1,23 +1,23 @@
-import type { Docs, DocSummary, ManagedAccess, ManagedAccessesReport, Role } from './port.ts'
+import type { DocSummary, Docs, DocumentInfo, EntryPoints, Grant, MembersReport, Person, RecomputeReport, Role } from './port.ts'
 import { DocsError } from './port.ts'
+import { segment } from '../infra/segment.ts'
 
 interface ApiDocument {
   id: string
   title: string | null
   user_role: Role | null
-  depth: number
   deleted_at: string | null
 }
 
-const toSummary = (d: ApiDocument): DocSummary => ({
-  id: d.id,
-  title: d.title ?? '',
-  userRole: d.user_role,
-  depth: d.depth,
-  deleted: d.deleted_at !== null
-})
+interface Page<T> {
+  results: T[]
+  next: string | null
+}
 
-/** The Docs backend, through its API on behalf of a person and the admin routes of the twake app. */
+/** The admin routes name the document of a grant `document`, the events `document_id`. */
+const toGrant = (g: Grant & { document?: string }): Grant => ({ ...g, document_id: g.document_id ?? g.document ?? '' })
+
+/** The Docs backend, through the admin routes of its twake app and its API on behalf of a person. */
 export const createDocsClient = (options: {
   baseUrl: string
   token: string
@@ -26,14 +26,9 @@ export const createDocsClient = (options: {
 }): Docs => {
   const base = options.baseUrl.replace(/\/$/, '')
   const doFetch = options.fetch ?? fetch
-  const timeoutMs = options.timeoutMs ?? 10_000
+  const timeoutMs = options.timeoutMs ?? 30_000
 
-  const call = async <T>(
-    method: string,
-    path: string,
-    body?: unknown,
-    sub?: string
-  ): Promise<T> => {
+  const call = async <T>(method: string, path: string, body?: unknown, sub?: string): Promise<T> => {
     const headers: Record<string, string> = {
       Authorization: `Bearer ${options.token}`,
       Accept: 'application/json'
@@ -48,7 +43,16 @@ export const createDocsClient = (options: {
     })
     if (!response.ok) {
       const text = await response.text().catch(() => '')
-      throw new DocsError(response.status, `${method} ${path}: ${response.status} ${text}`)
+      let reason: string | undefined
+      let json = false
+      try {
+        const body: unknown = JSON.parse(text)
+        json = true
+        if (body && typeof body === 'object' && 'reason' in body && typeof body.reason === 'string') reason = body.reason
+      } catch {
+        // not JSON: no reason
+      }
+      throw new DocsError(response.status, `${method} ${path}: ${response.status} ${text}`, reason, json)
     }
     if (response.status === 204) return undefined as T
     return (await response.json()) as T
@@ -57,72 +61,132 @@ export const createDocsClient = (options: {
   const api = (path: string) => `/api/v1.0${path}`
   const admin = (path: string) => `/twake${path}`
 
+  /** Every page of a paginated admin route; Docs gives an absolute next URL. */
+  const all = async <T>(path: string): Promise<T[]> => {
+    const results: T[] = []
+    let next: string | null = path
+    while (next) {
+      const page: Page<T> = await call<Page<T>>('GET', next)
+      results.push(...page.results)
+      next = page.next ? new URL(page.next).pathname + new URL(page.next).search : null
+    }
+    return results
+  }
+
   return {
-    async listEntryPoints(sub) {
-      const results: DocSummary[] = []
-      let next: string | null = api('/documents/?page_size=200')
-      while (next) {
-        const page: { results: ApiDocument[]; next: string | null } = await call(
-          'GET',
-          next,
-          undefined,
-          sub
-        )
-        results.push(...page.results.map(toSummary))
-        // Docs gives an absolute next URL: keep its path and query only
-        next = page.next ? new URL(page.next).pathname + new URL(page.next).search : null
-      }
+    async entryPoints(subs, within) {
+      const body: { people: string[]; within?: string } = { people: subs }
+      if (within) body.within = within
+      const { results } = await call<{ results: Record<string, EntryPoints> }>('POST', admin('/entry-points/'), body)
       return results
     },
-    async getDocument(sub, id) {
-      return toSummary(await call<ApiDocument>('GET', api(`/documents/${id}/`), undefined, sub))
+    async document(id) {
+      const info = await call<DocumentInfo>('GET', admin(`/documents/${segment(id)}/`))
+      return { ...info, grants: info.grants.map(toGrant) }
     },
-    async updateTitle(sub, id, title) {
-      await call('PATCH', api(`/documents/${id}/`), { title }, sub)
+    async grants(source) {
+      const query = source ? `&source_kind=${encodeURIComponent(source.kind)}&source_id=${encodeURIComponent(source.id)}` : ''
+      return (await all<Grant>(admin(`/grants/?page_size=200${query}`))).map(toGrant)
     },
-    async trash(sub, id) {
-      await call('DELETE', api(`/documents/${id}/`), undefined, sub)
+    users: () => all<Person>(admin('/users/?page_size=200')),
+    putGrantMembers: async (grantId, members, asOf) =>
+      call<MembersReport>('PUT', admin(`/grants/${segment(grantId)}/members/`), { members, as_of: asOf }),
+    async putSourceMembers(source, members, asOf) {
+      const { documents } = await call<{ documents: MembersReport[] }>('PUT', admin('/grants/members/'), {
+        source_kind: source.kind,
+        source_id: source.id,
+        members,
+        as_of: asOf
+      })
+      return documents
     },
-    async restore(sub, id) {
-      await call('POST', api(`/documents/${id}/restore/`), undefined, sub)
+    recomputeGrantAccesses: (after, limit) => call<RecomputeReport>('POST', admin('/grants/recompute/'), { after, limit }),
+    async postGrantMembers(source, change, at) {
+      const { documents } = await call<{ documents: MembersReport[] }>('POST', admin('/grants/members/'), {
+        source_kind: source.kind,
+        source_id: source.id,
+        add: change.add,
+        remove: change.remove,
+        at
+      })
+      return documents
     },
-    async duplicate(sub, id) {
-      return call('POST', api(`/documents/${id}/duplicate/`), { with_accesses: false }, sub)
+    async poseDriveGrant(docId, by, asOf, drive) {
+      try {
+        await call('POST', admin(`/documents/${segment(docId)}/grants/`), {
+          ...('copyKey' in by ? { copy_key: by.copyKey } : { creation_proof: by.creationProof }),
+          ...(drive && { source_kind: 'shared_drive', source_id: drive.sourceId, name: drive.name, owner_instance: drive.ownerInstance, role: drive.role }),
+          as_of: asOf
+        })
+        return true
+      } catch (err) {
+        if (!(err instanceof DocsError)) throw err
+        // A 403 or a 404 that is not of Docs (an ingress, a route it does not have) is tried again
+        if (err.status === 409 || (err.status === 403 && err.reason === 'no_proof') || (err.status === 404 && err.json)) return false
+        throw err
+      }
     },
-    async ensureUser(user) {
-      return call('POST', admin('/users/'), {
+    async deleteGrant(docId, grantId) {
+      await call('DELETE', admin(`/documents/${segment(docId)}/grants/${segment(grantId)}/`))
+    },
+    ensureUser: (user) =>
+      call('POST', admin('/users/'), {
         sub: user.sub,
         email: user.email,
-        full_name: user.fullName,
-        language: user.language
-      })
-    },
+        workplace_fqdn: user.workplaceFqdn,
+        organization_id: user.organizationId
+      }),
     async putUserSettings(settings) {
       try {
-        return await call('PUT', admin('/users/settings/'), settings)
+        return await call('PUT', admin('/users/settings/'), {
+          email: settings.email,
+          language: settings.language,
+          timezone: settings.timezone,
+          updated_at: settings.updatedAt
+        })
       } catch (err) {
         if (err instanceof DocsError && err.status === 404) return { applied: false }
         throw err
       }
     },
-    async putManagedAccesses(docId, accesses: ManagedAccess[]) {
-      return call<ManagedAccessesReport>('PUT', admin(`/documents/${docId}/managed-accesses/`), {
-        accesses
-      })
+
+    async getDocument(sub, id): Promise<DocSummary> {
+      const d = await call<ApiDocument>('GET', api(`/documents/${segment(id)}/`), undefined, sub)
+      return { id: d.id, title: d.title ?? '', userRole: d.user_role, deleted: d.deleted_at !== null }
     },
-    async ensureSharedDriveGrant(docId, grant) {
-      return call('POST', admin(`/documents/${docId}/grants/`), {
-        source_id: grant.sourceId,
-        name: grant.name,
-        role: grant.role,
-        member_count: grant.memberCount
-      })
+
+    async applyGesture(documentId, gesture) {
+      try {
+        await call('POST', admin(`/documents/${segment(documentId)}/gestures/apply/`), { field: gesture.field, as_of: gesture.asOf, sub: gesture.sub, author_email: gesture.authorEmail, author_instance: gesture.authorInstance, title: gesture.title, left: gesture.left, arrived: gesture.arrived })
+        return 'applied'
+      } catch (err) {
+        if (err instanceof DocsError) {
+          if (err.status === 409) return 'stale'
+          // An older move may still bring the document in the drive this one leaves: the message is tried again,
+          // with the backoff of the queue, instead of taking the pointer back
+          if (err.status === 403 && err.reason === 'unproven') throw err
+          if (err.status === 403) return 'forbidden'
+          // A 404 without a reason is a route Docs does not have yet, and no_user a person it does not know
+          // (the sub of the stack may differ from its own): errors, the message is delivered again
+          if (err.status === 404 && err.reason === 'no_document') return 'gone'
+        }
+        throw err
+      }
     },
-    async deleteGrant(docId, grantId) {
-      await call('DELETE', admin(`/documents/${docId}/grants/${grantId}/`))
-    },
-    async patchGrant(grantId, patch) {
-      await call('PATCH', admin(`/grants/${grantId}/`), { member_count: patch.memberCount })
+    async copy(documentId, copy) {
+      try {
+        return await call<{ id: string; created: boolean }>('POST', admin(`/documents/${segment(documentId)}/copies/`), {
+          key: copy.key,
+          sub: copy.sub,
+          title: copy.title,
+          author_email: copy.authorEmail,
+          author_instance: copy.authorInstance
+        })
+      } catch (err) {
+        // A person Docs does not know yet (no_user) is retried: user.created may come next
+        if (err instanceof DocsError && err.status === 404 && err.reason === 'no_document') return null
+        throw err
+      }
     }
   }
 }
