@@ -111,7 +111,14 @@ export interface Gesture {
   arrived?: { source_id: string; owner_instance: string; name: string; members?: Member[]; members_as_of?: string }
 }
 
-export type GestureResult = 'applied' | 'stale' | 'forbidden' | 'gone'
+export interface DriveGrant {
+  sourceId: string
+  name: string
+  ownerInstance: string
+  role: Role
+}
+
+export type GestureResult ='applied' | 'stale' | 'forbidden' | 'gone'
 
 export interface Docs {
   /** Admin: the entry points of up to 200 people named by sub or e-mail, keyed as asked, within the tree of a document if given */
@@ -130,9 +137,12 @@ export interface Docs {
   recomputeGrantAccesses(after: string | null, limit: number): Promise<RecomputeReport>
   /** Admin: members added to or removed from every grant of a source, at the time of the event */
   postGrantMembers(source: { kind: string; id: string }, change: { add: Member[]; remove: Member[] }, at: string): Promise<MembersReport[]>
-  /** Admin: the grant of a shared drive on a document, created if missing */
-  /** Dated by the event: null when the document has been moved since (409) */
-  ensureDriveGrant(docId: string, grant: { sourceId: string; name: string; ownerInstance: string; role: Role; asOf: string }): Promise<{ id: string } | null>
+  /**
+   * Admin: the grant of a shared drive on a document, against the proof of its creation, used up with or without a
+   * drive, or the key of its copy. False when the proof is worth nothing, or the document was moved since or is in the
+   * trash or gone: a normal end
+   */
+  poseDriveGrant(docId: string, by: { creationProof: string } | { copyKey: string }, asOf: string, drive?: DriveGrant): Promise<boolean>
   deleteGrant(docId: string, grantId: string): Promise<void>
   ensureUser(user: { sub: string; email: string; workplaceFqdn?: string; organizationId?: string }): Promise<{ id: string; created: boolean }>
   putUserSettings(settings: { email: string; language?: string | null; timezone?: string | null; updatedAt?: string }): Promise<{ applied: boolean }>

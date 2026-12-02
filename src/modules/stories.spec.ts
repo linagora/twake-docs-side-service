@@ -38,7 +38,7 @@ const setup = (batchSize = 200) => {
   const emit = async (type: string, payload: unknown, actor?: string) => {
     const time = new Date().toISOString()
     // The stack dates a gesture; a story that cares about the order gives its own date
-    const data = type.startsWith('com.twake.drive.file.') ? { updated_at: time, ...(payload as object) } : payload
+    const data = type.startsWith('com.twake.drive.file.') ? { updated_at: time, by: (payload as { written_by?: string }).written_by === options.app ? undefined : 'author' in (payload as object) ? 'member' : 'owner', ...(payload as object) } : payload
     const event: Incoming = { source: 'test', id: `e${n++}`, type, payload: data, actor, time }
     await routes[type]!(event)
     return time
@@ -180,6 +180,40 @@ describe('stories, without a database', () => {
     // The night does not give it back
     await t.resync.run()
     expect(t.stack.names(BOB)).toEqual([])
+  })
+
+  describe('a pointer the service writes in a drive', () => {
+    /** The echo of every pointer of a document the service wrote in a drive */
+    const echo = async (instance: string, docId: string) => {
+      for (const p of [...(t.stack.files.get(instance)?.values() ?? [])].filter((f) => f.externalId === docId && f.driveId))
+        await t.emit(DRIVE.fileCreated, { id: p.fileId, instance, name: p.name, metadata: { externalId: docId }, drive_id: p.driveId, drive_name: 'Other', written_by: options.app })
+    }
+    const refused = (seconds = 0) => ({
+      id: 'fr', instance: BOB, name: 'M.docs-note', metadata: { externalId: 'M', externalRole: 'reader' }, actor: { sub: 'bob' }, drive_id: '',
+      from: { id: 'fo', instance: ACME, dir_id: 'other-root', drive_id: 'other' }, written_by: 'drive', updated_at: at(seconds)
+    })
+    beforeEach(() => {
+      t.docs.addDoc('M', 'M', { accesses: { alice: 'owner' } })
+      t.stack.addDrive(ACME, { id: 'other', name: 'Other', rootIds: ['other-root'], members: [{ instance: BOB, email: 'bob@example.net', readOnly: false, status: 'ready' }, { instance: ERIN, email: 'erin@example.net', readOnly: false, status: 'ready' }] })
+    })
+    it.each([['knows nothing of it', null], ['only reads it', 'reader' as const]])('does not go back into a drive without a grant when the one who moved it %s', async (_, role) => {
+      if (role) t.docs.docs.get('M')!.accesses.set('bob', { role, managed: false })
+      t.stack.put(BOB, { externalId: 'M', name: 'M.docs-note', fileId: 'fr' })
+      await t.emit(DRIVE.fileMoved, refused())
+      await echo(ACME, 'M')
+      await t.answer()
+      expect(t.docs.grantsById.size).toBe(0)
+      expect([t.docs.roleOf('M', 'bob'), t.docs.roleOf('M', 'erin')]).toEqual([role, null])
+      expect(t.stack.names(ACME)).toEqual([])
+      // A reader keeps her pointer, in her Drive
+      expect(t.stack.names(BOB)).toEqual(role ? ['M.docs-note'] : [])
+    })
+
+    it('goes back into the drive that holds it', async () => {
+      t.docs.addGrant('M', { source_kind: 'shared_drive', source_id: 'other', owner_instance: ACME, role: 'editor' })
+      await t.emit(DRIVE.fileMoved, refused())
+      expect(t.stack.names(ACME)).toEqual(['M.docs-note'])
+    })
   })
 
   // S2, review of eb98bc1: a grant born with its members (a move between drives, MOV-22) gets the same list from the next state
@@ -509,6 +543,7 @@ describe('stories, without a database', () => {
       name: `${doc}.docs-note`,
       metadata: { externalId: doc, externalRole: 'owner' },
       actor: { sub: 'alice' },
+      by: 'owner',
       updated_at: at(seconds),
       ...extra
     })

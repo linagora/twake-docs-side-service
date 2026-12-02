@@ -12,6 +12,8 @@ export interface PointerItem {
   role?: string
   dirId?: string
   member?: string
+  /** On an ensure with a dirId, told back by the event of the creation of the file in that folder, and by no other */
+  proof?: string
   fallback?: { instance: string; folder: string }
   onlyIfExists?: boolean
   /** Without a fileId, a command aims at the personal pointer of the instance; `drive` aims at the one of a drive it owns (implied by `member`) */

@@ -10,3 +10,17 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Decided by: Crash-- (CTO)
 - Why: a member of both drives kept the document without a cut nor a second sharing e-mail only when Docs already knew the drive from another document.
 - Scope: `drive.file.moved`. A malformed list is logged and left out: the move goes without it, and the state of the drive brings the members.
+
+## 2026-12-02, [Architecture] A drive gets a document from its creation there, against a proof, or from a move
+
+- Decision: the service gives the stack the proof Docs gave with a creation, and gives it back to Docs when the event of that creation brings it. No other event of a file it wrote poses a grant. A refused move goes back into a drive only when the drive holds the document.
+- Decided by: agent (orchestrator), to be confirmed by Crash-- (CTO)
+- Why: what is in a drive says nothing of who put it there.
+- Scope: a proof that is worth nothing, or a document in the trash, is a normal end, logged.
+
+## 2026-12-02, [Product] A gesture is done for who the stack says makes it
+
+- Decision: a gesture in Drive is done in Docs for the owner of the instance or for the member of a drive the stack names. Through a link, or with nobody named, it is not done: the pointer takes back its name, leaves the trash, and a copy goes to the trash.
+- Decided by: agent (orchestrator), to be confirmed by Crash-- (CTO)
+- Why: a link on a folder gives rights on files, not on documents.
+- Scope: rename, trash, restore, move and copy. A stack that does not name who makes a gesture gets none done: it is deployed first.

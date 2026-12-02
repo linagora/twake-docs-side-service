@@ -1,4 +1,4 @@
-import type { Docs, DocumentInfo, EntryPoints, Gesture, GestureResult, Grant, Member, MembersReport, Person, Role } from './port.ts'
+import type { Docs, DriveGrant, DocumentInfo, EntryPoints, Gesture, GestureResult, Grant, Member, MembersReport, Person, Role } from './port.ts'
 import { DocsError } from './port.ts'
 
 interface FakeAccess {
@@ -35,6 +35,7 @@ export class FakeDocs implements Docs {
   people = new Map<string, { email: string; workplace_fqdn: string | null; language?: string; settingsAt?: string }>()
   grantsById = new Map<string, FakeGrant>()
   gestures = new Map<string, Partial<Record<'trash' | 'title' | 'move', string>>>()
+  proofs = new Map<string, { proof: string; creator: string }>()
   copies = new Map<string, string>()
   copySources = new Map<string, string>()
   calls: string[] = []
@@ -294,12 +295,30 @@ export class FakeDocs implements Docs {
     return reports
   }
 
-  async ensureDriveGrant(docId: string, grant: { sourceId: string; name: string; ownerInstance: string; role: Role; asOf: string }) {
-    this.calls.push(`driveGrant:${docId}:${grant.sourceId}`)
+  /** As Docs at the creation of a document with a placement */
+  giveProof(docId: string, creator: string) {
+    const proof = `proof${this.next++}`
+    this.proofs.set(docId, { proof, creator })
+    return proof
+  }
+
+  async poseDriveGrant(docId: string, by: { creationProof: string } | { copyKey: string }, asOf: string, drive?: DriveGrant) {
+    this.calls.push(`driveGrant:${docId}:${drive?.sourceId ?? ''}`)
+    if (!this.docs.has(docId) || this.isDeleted(docId)) return false
     const moved = this.gestures.get(docId)?.move
-    if (moved && grant.asOf < moved) return null
-    for (const g of this.grantsById.values()) if (g.document_id === docId && g.source_id === grant.sourceId) return { id: g.id }
-    return { id: this.addGrant(docId, { source_kind: 'shared_drive', source_id: grant.sourceId, owner_instance: grant.ownerInstance, name: grant.name, role: grant.role }) }
+    if (moved && asOf <= moved) return false
+    if ('copyKey' in by) {
+      if (this.copies.get(by.copyKey) !== docId) return false
+    } else {
+      const known = this.proofs.get(docId)
+      if (!known || known.proof !== by.creationProof) return false
+      this.proofs.delete(docId)
+      if (this.docs.get(docId)!.accesses.get(known.creator)?.role !== 'owner') return false
+    }
+    if (drive && ![...this.grantsById.values()].some((g) => g.document_id === docId && g.source_id === drive.sourceId)) {
+      this.addGrant(docId, { source_kind: 'shared_drive', source_id: drive.sourceId, owner_instance: drive.ownerInstance, name: drive.name, role: drive.role })
+    }
+    return true
   }
 
   async deleteGrant(docId: string, grantId: string) {
@@ -364,6 +383,7 @@ export class FakeDocs implements Docs {
       }
     }
     if (g.field === 'move') {
+      this.proofs.delete(documentId)
       // No await from the date check to the date kept: one transaction
       for (const grant of [...this.grantsById.values()]) {
         if (grant.document_id === documentId && g.left && grant.source_kind === 'shared_drive' && grant.source_id === g.left) this.grantsById.delete(grant.id)

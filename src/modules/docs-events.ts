@@ -13,7 +13,7 @@ const document = z.object({
   title: z.string().nullable().default(''),
   parent_id: z.string().nullable().optional(),
   creator: z.string().nullable().optional(),
-  placement: z.object({ instance: z.string().min(1), dir_id: z.string().min(1) }).optional()
+  placement: z.object({ instance: z.string().min(1), dir_id: z.string().min(1), proof: z.string().optional() }).optional()
 })
 
 const access = z.object({
@@ -114,7 +114,7 @@ export const docsRoutes = (deps: {
       if (!home) return
       const name = pointerName(doc.title ?? '', options.suffix)
       if (doc.placement.instance === home) {
-        await pointers.send([{ op: 'ensure', instance: home, externalId: doc.id, name, role: 'owner', dirId: doc.placement.dir_id }])
+        await pointers.send([{ op: 'ensure', instance: home, externalId: doc.id, name, role: 'owner', dirId: doc.placement.dir_id, proof: doc.placement.proof }])
         return
       }
       await pointers.send([
@@ -124,6 +124,7 @@ export const docsRoutes = (deps: {
           externalId: doc.id,
           name,
           dirId: doc.placement.dir_id,
+          proof: doc.placement.proof,
           member: home,
           fallback: { instance: home, folder: options.folder }
         }
