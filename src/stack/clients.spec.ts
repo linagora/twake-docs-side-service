@@ -53,8 +53,26 @@ describe('the Docs client', () => {
         return String(url).endsWith('/documents/doc-1/grants/') ? json({ id: 'g1' }, 201) : json({}, 404)
       }
     })
-    await docs.ensureDriveGrant('doc-1', { sourceId: 'team', name: 'Team', ownerInstance: 'acme.example', role: 'editor', asOf: '2026-11-29T10:00:00.000Z' })
-    expect(bodies[0]).toMatchObject({ source_kind: 'shared_drive', source_id: 'team', as_of: '2026-11-29T10:00:00.000Z' })
+    const drive = { sourceId: 'team', name: 'Team', ownerInstance: 'acme.example', role: 'editor' as const }
+    expect(await docs.poseDriveGrant('doc-1', { creationProof: 'p' }, '2026-11-29T10:00:00.000Z', drive)).toBe(true)
+    expect(bodies[0]).toMatchObject({ source_kind: 'shared_drive', source_id: 'team', creation_proof: 'p', as_of: '2026-11-29T10:00:00.000Z' })
+    await docs.poseDriveGrant('doc-1', { copyKey: 'k' }, '2026-11-29T10:00:00.000Z')
+    expect(bodies[1]).toEqual({ copy_key: 'k', as_of: '2026-11-29T10:00:00.000Z' })
+  })
+
+  it.each([
+    [403, { applied: false, reason: 'no_proof' }, false],
+    [404, { detail: 'Not found.' }, false],
+    [409, { applied: false }, false],
+    [403, { detail: 'nope' }, 'throws'],
+    [404, '<html>', 'throws'],
+    [500, {}, 'throws']
+  ])('a grant answered %i %j: %s', async (status, body, end) => {
+    const answer = () => new Response(typeof body === 'string' ? body : JSON.stringify(body), { status, headers: { 'content-type': typeof body === 'string' ? 'text/html' : 'application/json' } })
+    const docs = createDocsClient({ baseUrl: 'http://docs', token: 't', fetch: async () => answer() })
+    const posed = docs.poseDriveGrant('doc-1', { creationProof: 'p' }, '2026-11-29T10:00:00.000Z')
+    if (end === 'throws') await expect(posed).rejects.toThrow()
+    else expect(await posed).toBe(false)
   })
 
   it('applies a gesture in one call, and tells a missing document from a missing route', async () => {

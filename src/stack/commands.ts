@@ -69,6 +69,8 @@ export class FakeStack implements Stack {
   mime = 'application/vnd.twake.docs'
   sent: StackItem[] = []
   described: { owner: string; sharingId: string }[] = []
+  /** The files made for the service, with the proof their event tells */
+  created: { instance: string; fileId: string; proof?: string }[] = []
   batches = 0
   private next = 1
 
@@ -177,7 +179,7 @@ export class FakeStack implements Stack {
         (d) => d.owner === it.instance && d.rootIds.includes(it.dirId!) && d.members.some((m) => m.instance === it.member && !m.readOnly && m.status === 'ready')
       )
       if (!ok) {
-        if (it.fallback) this.apply({ ...it, instance: it.fallback.instance, dirId: undefined, member: undefined, fallback: undefined })
+        if (it.fallback) this.apply({ ...it, instance: it.fallback.instance, dirId: undefined, member: undefined, fallback: undefined, proof: undefined })
         return
       }
     }
@@ -188,10 +190,9 @@ export class FakeStack implements Stack {
         if (!current) {
           if (it.onlyIfExists) return
           const created = this.put(it.instance, { externalId: it.externalId, name: it.name!, role: it.role, dirId: it.dirId ?? 'docs-folder', asOf: it.asOf })
-          if (it.dirId) {
-            const drive = [...this.drives.values()].find((d) => d.owner === it.instance && d.rootIds.includes(it.dirId!))
-            if (drive) created.driveId = drive.id
-          }
+          const drive = [...this.drives.values()].find((d) => d.owner === it.instance && d.rootIds.includes(created.dirId))
+          if (drive) created.driveId = drive.id
+          this.created.push({ instance: it.instance, fileId: created.fileId, proof: it.dirId ? it.proof : undefined })
           return
         }
         delete current.copyOf

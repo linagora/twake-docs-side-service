@@ -35,7 +35,10 @@ const setup = () => {
   }
   let n = 0
   /** An event at a given time */
-  const at_ = (type: string, payload: unknown, time: string) => routes[type]!({ source: 'test', id: `e${n++}`, type, payload, time })
+  const at_ = (type: string, payload: unknown, time: string) => {
+    const by = type.startsWith('com.twake.drive.file.') && (payload as { written_by?: string }).written_by !== options.app && { by: 'author' in (payload as object) ? 'member' : 'owner' }
+    return routes[type]!({ source: 'test', id: `e${n++}`, type, payload: by ? { ...by, ...(payload as object) } : payload, time })
+  }
   const emit = (type: string, payload: unknown) => at_(type, payload, new Date().toISOString())
   for (const who of ['alice', 'bob', 'mallory', 'frank']) docs.addUser(who, `${who}@example.net`)
   return { docs, stack, directory, pointers, emit, routes: at_ }
@@ -385,9 +388,10 @@ describe('the rules the first suite did not check', () => {
     await t.emit(DRIVE.fileTrashed, { id: file.fileId, instance: BOB, name: 'T.docs-note', metadata: { externalId: 'T', externalRole: 'reader' }, written_by: 'docs-side-service', actor: { sub: 'bob' }, updated_at: at(1) })
     expect(t.stack.sent).toEqual([])
     expect(t.docs.calls).toEqual([])
-    await t.emit(DRIVE.fileCreated, { id: 'x', instance: ACME, name: 'T.docs-note', metadata: { externalId: 'T' }, drive_id: 'team', written_by: 'docs-side-service' })
-    expect(grantsOf(t, 'T')).toHaveLength(1)
-    await t.emit(DRIVE.fileCreated, { id: 'y', instance: ACME, name: 'T.docs-note', metadata: { externalId: 'T' }, drive_id: 'team2', written_by: 'someone-else' })
+    const proof = t.docs.giveProof('T', 'alice')
+    await t.emit(DRIVE.fileCreated, { id: 'y', instance: ACME, name: 'T.docs-note', metadata: { externalId: 'T' }, drive_id: 'team2', written_by: 'someone-else', creation_proof: proof })
+    expect(grantsOf(t, 'T')).toHaveLength(0)
+    await t.emit(DRIVE.fileCreated, { id: 'x', instance: ACME, name: 'T.docs-note', metadata: { externalId: 'T' }, drive_id: 'team', written_by: 'docs-side-service', creation_proof: proof })
     expect(grantsOf(t, 'T')).toHaveLength(1)
   })
 
@@ -704,10 +708,11 @@ describe('the minors of the fuzz of 30/11 (06, 07, 09, 11)', () => {
     }
   })
 
-  it('a refused move of a file named blank gives the pointer back under the title of its document', async () => {
+  it.each([' ', '\u0085', '\u0000.docs-note', 'a/b.docs-note'])('a refused move of a file named %j gives the pointer back under the title of its document', async (name) => {
     const t = setup()
     t.docs.addDoc('D', 'Plan', { accesses: { alice: 'owner', bob: 'reader' } })
-    await t.emit(DRIVE.fileMoved, { id: 'p2', instance: BOB, name: ' ', metadata: { externalId: 'D', externalRole: 'reader' }, actor: { sub: 'bob' }, written_by: 'drive', from: { id: 'p', instance: ALICE, dir_id: 'd', drive_id: 'team' }, updated_at: at(1) })
+    t.docs.addGrant('D', { source_kind: 'shared_drive', source_id: 'team', owner_instance: ALICE, role: 'editor' })
+    await t.emit(DRIVE.fileMoved, { id: 'p2', instance: BOB, name, metadata: { externalId: 'D', externalRole: 'reader' }, actor: { sub: 'bob' }, written_by: 'drive', from: { id: 'p', instance: ALICE, dir_id: 'd', drive_id: 'team' }, updated_at: at(1) })
     const back = t.stack.sent.find((c) => c.op === 'ensure' && c.instance === ALICE)
     expect(back).toEqual(expect.objectContaining({ name: 'Plan.docs-note' }))
   })

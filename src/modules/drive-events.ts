@@ -2,11 +2,11 @@ import { z } from 'zod'
 import type { Logger } from 'pino'
 import { DRIVE } from '../events/topology.ts'
 import type { Handler } from '../events/router.ts'
-import type { Docs, Gesture, GestureResult } from '../product/port.ts'
+import type { Docs, DriveGrant, Gesture, GestureResult } from '../product/port.ts'
 import { DocsError } from '../product/port.ts'
 import { documentOf, parse } from './docs-events.ts'
-import { docsMembersOf, driveMemberList } from './grants/grants.ts'
-import { pointerName, titleOf, type PointerOptions, type Pointers } from './pointers/reconcile.ts'
+import { docsMembersOf, driveMemberList, hostOf } from './grants/grants.ts'
+import { pointerName, titleOf, type PointerOptions, type Pointers, type Who } from './pointers/reconcile.ts'
 
 const file = z.object({
   id: z.string().min(1),
@@ -24,6 +24,10 @@ const file = z.object({
   drive_members_at: z.iso.datetime({ offset: true }).optional(),
   /** The member of the drive of the owner who wrote, absent when it is the owner herself or the service */
   author: z.object({ instance: z.string(), email: z.string().optional() }).optional(),
+  /** Who made the write, as the stack says it: owner, member, link, other; absent, nobody */
+  by: z.string().optional(),
+  /** On the event of a creation, the proof of the command that asked for it */
+  creation_proof: z.string().optional(),
   updated_at: z.iso.datetime({ offset: true }).optional(),
   from: z
     .object({ id: z.string(), instance: z.string(), dir_id: z.string().optional(), drive_id: z.string().optional(), name: z.string().optional() })
@@ -32,11 +36,13 @@ const file = z.object({
 
 /** What Docs gives its documents: an id never carries a path or a query. */
 const SAFE_ID = /^[\w-]{1,100}$/
+/** The names cozy-stack refuses for a pointer: blank for Go, which trims U+0085 too, or with a "/", a NUL or a line break */
+const REFUSED_NAME = /^[\s\u0085]*$|[/\x00\n\r]/
 /** How long a move Docs cannot prove yet is delivered again: the queue retries at 1, 2 and 4 s, three tries */
 const UNPROVEN_RETRY_MS = 10_000
 type FileData = z.infer<typeof file>
 /** With the date of the gesture: the stack's, else the time of the event, else now */
-type FileEvent = FileData & { updated_at: string }
+type FileEvent = FileData & { updated_at: string; nobody?: boolean }
 
 /**
  * The members of the drive a move enters, for Docs to give them the document at once (MOV-22); none from a stack of
@@ -72,7 +78,8 @@ export const driveRoutes = (deps: {
   /** The first try of each move Docs cannot prove yet: the queue tries it again in this process */
   const firstTries = new Map<string, number>()
 
-  const own = (f: FileData) => f.written_by === options.app
+  /** A write of the service names nobody: the stack may name it as the writer of a gesture made just after one */
+  const own = (f: FileData) => f.written_by === options.app && !f.by
 
   /** The member who did the gesture, as Docs identifies her: her e-mail on her instance, never the e-mail alone */
   const authorOf = (f: FileData) => (f.author ? { authorEmail: f.author.email, authorInstance: f.author.instance } : {})
@@ -82,8 +89,19 @@ export const driveRoutes = (deps: {
    * Judging it in the name of the owner of the instance instead would give a member the rights of the owner.
    */
   const unnamed = (f: FileData) => !!f.author && !f.author.email
-  const applyAs = (f: FileData, externalId: string, gesture: Gesture): Promise<GestureResult> =>
-    unnamed(f) ? Promise.resolve('forbidden') : docs.applyGesture(externalId, gesture)
+  const applyAs = (f: FileEvent, externalId: string, gesture: Gesture): Promise<GestureResult> =>
+    f.nobody || unnamed(f) ? Promise.resolve('forbidden') : docs.applyGesture(externalId, gesture)
+
+  /**
+   * Who makes the gesture, as the stack says it: the owner of the instance (`actor`, absent on an organization
+   * instance) or a member of her drive (`author`). A link, another token, or no word of it is nobody: the event names
+   * neither from here on, so that nothing is done in the name of the owner.
+   */
+  const gestureOf = (f: FileData): Pick<FileEvent, 'actor' | 'author' | 'nobody'> => {
+    if (f.by === 'owner') return { actor: f.actor, author: undefined, nobody: false }
+    if (f.by === 'member' && f.author) return { actor: f.actor, author: f.author, nobody: false }
+    return { actor: undefined, author: undefined, nobody: true }
+  }
 
   const roleOf = async (sub: string, docId: string) => {
     try {
@@ -106,7 +124,7 @@ export const driveRoutes = (deps: {
 
   const withPointer = (handler: (f: FileEvent, externalId: string) => Promise<void>): Handler => async (event) => {
     const parsed = parse(file, event)
-    const f: FileEvent = { ...parsed, updated_at: parsed.updated_at ?? event.time ?? new Date().toISOString() }
+    const f: FileEvent = { ...parsed, ...gestureOf(parsed), updated_at: parsed.updated_at ?? event.time ?? new Date().toISOString() }
     const externalId = pointerOf(f)
     if (!externalId || own(f)) return
     await handler(f, externalId)
@@ -119,6 +137,18 @@ export const driveRoutes = (deps: {
     return !!info?.grants.some((g) => g.source_kind === 'shared_drive' && g.source_id === drive)
   }
 
+  /** The people of the document on the instance a file arrived on: the author when she is one of them, else those Docs knows there. */
+  const peopleHere = async (f: FileData, externalId: string): Promise<Who[]> => {
+    const info = await documentOf(docs, externalId)
+    if (!info) return []
+    const host = (i: string) => hostOf(i).toLowerCase()
+    const people = [...info.owners, ...info.accessors]
+    const { author } = f
+    const named = author?.email && host(author.instance) === host(f.instance) && people.find((p) => p.email?.toLowerCase() === author.email!.toLowerCase())
+    const here = named ? [named] : people.filter((p) => p.workplace_fqdn && host(p.workplace_fqdn) === host(f.instance))
+    return here.map((p) => ({ sub: p.sub, email: p.email, instance: f.instance }))
+  }
+
   /**
    * A pointer written by a person is not proof that she may read the document it names. A copy of it is made, and
    * the drive gets a grant on the copy, only when the person who did the gesture reads the document, or the drive of
@@ -127,7 +157,7 @@ export const driveRoutes = (deps: {
    * author's right counts. Docs knows her by e-mail, in the people of the document.
    */
   const mayGrant = async (f: FileEvent, externalId: string, viaDrive: string | null): Promise<boolean> => {
-    if (unnamed(f)) return false
+    if (f.nobody || unnamed(f)) return false
     if (f.author) {
       const email = f.author.email!.toLowerCase()
       const info = await documentOf(docs, externalId)
@@ -200,7 +230,7 @@ export const driveRoutes = (deps: {
     }
     await pointers.send([{ op: 'ensure', instance: f.instance, externalId: copy.id, fileId: f.id, name: pointerName(title, options.suffix), role: 'owner', onlyIfExists: true }], f.updated_at)
     // Writing a file that exists emits no file.created: the drive gets its grant here (C2)
-    if (f.drive_id) await grantDrive(copy.id, f.instance, f.drive_id, f.updated_at, f.drive_name)
+    if (f.drive_id) await docs.poseDriveGrant(copy.id, { copyKey: key }, f.updated_at, driveOf(f.instance, f.drive_id, f.drive_name))
     return copy.id
   }
 
@@ -230,8 +260,11 @@ export const driveRoutes = (deps: {
       const externalId = pointerOf(f)
       if (!externalId) return
       if (own(f)) {
-        // The service wrote it itself, for a document it knows: there is nothing to check
-        if (f.drive_id) await grantDrive(externalId, f.instance, f.drive_id, f.updated_at ?? event.time ?? new Date().toISOString(), f.drive_name)
+        // The creation asked for with the document, and no other write: Docs uses its proof up, with or without a drive
+        if (!f.creation_proof) return
+        const asOf = f.updated_at ?? event.time ?? new Date().toISOString()
+        const posed = await docs.poseDriveGrant(externalId, { creationProof: f.creation_proof }, asOf, f.drive_id ? driveOf(f.instance, f.drive_id, f.drive_name) : undefined)
+        if (!posed) logger.warn({ fileId: f.id, externalId, drive: f.drive_id, at: asOf }, 'a pointer created with a proof that is worth nothing now: no grant')
         return
       }
       // Written by hand (an upload with the metadata): kept if its owner may read the document
@@ -308,9 +341,23 @@ export const driveRoutes = (deps: {
       if (taken === 'gone') logger.info({ externalId }, 'the move of a document that is gone')
       if (taken === 'stale' || taken === 'gone') return
       const role = meta(f, 'externalRole') ?? undefined
-      // A blank name is refused by the stack: the pointer would be lost on both instances
-      const name = f.name.trim() ? f.name : pointerName((await documentOf(docs, externalId))?.title ?? '', options.suffix)
+      // A name the stack refuses would lose the pointer on both instances
+      const name = REFUSED_NAME.test(f.name) ? pointerName((await documentOf(docs, externalId))?.title ?? '', options.suffix) : f.name
       if (taken === 'forbidden') {
+        // Its folder was moved, with it: the pointer stays there, and opens for those Docs gives the document
+        if (from.instance === f.instance && from.dir_id && from.dir_id === f.dir_id) {
+          logger.info({ externalId, instance: f.instance, left, arrived }, 'move of a folder refused for a document: its pointer stays')
+          return
+        }
+        // Only a drive that holds the document gets its pointer back
+        if (left && !(await driveHolds(externalId, left))) {
+          logger.warn({ fileId: f.id, externalId, left }, 'move refused from a drive that does not hold the document: the pointer does not go back')
+          // The people of the document there keep the pointer Docs gives them; for nobody, it goes to the trash
+          const here = arrived ? [] : await peopleHere(f, externalId)
+          await pointers.send([{ op: here.length > 0 ? 'remove' : 'trash', instance: f.instance, externalId, fileId: f.id }])
+          if (here.length > 0) await pointers.reconcile(here, externalId)
+          return
+        }
         logger.info({ externalId, instance: f.instance }, 'move refused: the pointer goes back')
         const back = { op: 'ensure' as const, instance: from.instance, externalId, name, role, dirId: from.dir_id }
         if (from.instance === f.instance) await pointers.send([{ ...back, fileId: f.id }])
@@ -321,7 +368,10 @@ export const driveRoutes = (deps: {
         // The stack copies no metadata to another instance: the pointer takes them back
         await pointers.send([{ op: 'ensure', instance: f.instance, externalId, fileId: f.id, name, role: arrived ? undefined : role }], f.updated_at)
       }
-      if (!arrived && f.actor) await pointers.reconcile([{ sub: f.actor.sub, instance: f.instance }], externalId)
+      if (!arrived) {
+        const here = await peopleHere(f, externalId)
+        if (here.length > 0) await pointers.reconcile(here, externalId)
+      }
     }, (f) => (f.from ? `${f.from.instance}:${f.from.id}` : copyKey(f)), (f) => f.from?.drive_id || f.drive_id || null),
     // Only the owner trashes a document (T1); anyone else gets the pointer back (T3, T7)
     [DRIVE.fileTrashed]: withGesture(async (f, externalId) => {
@@ -342,8 +392,8 @@ export const driveRoutes = (deps: {
     [DRIVE.fileDestroyed]: async () => {}
   }
 
-  async function grantDrive(docId: string, instance: string, sharingId: string, asOf: string, name?: string) {
-    // grant.created asks the stack for the members of the drive; Docs refuses a grant older than the last move
-    await docs.ensureDriveGrant(docId, { sourceId: sharingId, name: name || sharingId, ownerInstance: instance, role: 'editor', asOf })
+  // grant.created asks the stack for the members of the drive
+  function driveOf(instance: string, sharingId: string, name?: string): DriveGrant {
+    return { sourceId: sharingId, name: name || sharingId, ownerInstance: instance, role: 'editor' }
   }
 }

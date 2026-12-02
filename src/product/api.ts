@@ -111,19 +111,18 @@ export const createDocsClient = (options: {
       })
       return documents
     },
-    async ensureDriveGrant(docId, grant) {
+    async poseDriveGrant(docId, by, asOf, drive) {
       try {
-        return await call<{ id: string }>('POST', admin(`/documents/${segment(docId)}/grants/`), {
-          source_kind: 'shared_drive',
-          source_id: grant.sourceId,
-          name: grant.name,
-          owner_instance: grant.ownerInstance,
-          role: grant.role,
-          as_of: grant.asOf
+        await call('POST', admin(`/documents/${segment(docId)}/grants/`), {
+          ...('copyKey' in by ? { copy_key: by.copyKey } : { creation_proof: by.creationProof }),
+          ...(drive && { source_kind: 'shared_drive', source_id: drive.sourceId, name: drive.name, owner_instance: drive.ownerInstance, role: drive.role }),
+          as_of: asOf
         })
+        return true
       } catch (err) {
-        // The document moved after the event: the grant is not for it any more
-        if (err instanceof DocsError && err.status === 409) return null
+        if (!(err instanceof DocsError)) throw err
+        // A 403 or a 404 that is not of Docs (an ingress, a route it does not have) is tried again
+        if (err.status === 409 || (err.status === 403 && err.reason === 'no_proof') || (err.status === 404 && err.json)) return false
         throw err
       }
     },
