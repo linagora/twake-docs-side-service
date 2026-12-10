@@ -9,7 +9,8 @@ Required:
 - `RABBITMQ_URL`
 - `DOCS_URL`: the Docs backend, reached directly
 - `DOCS_TOKEN`: one of the server-to-server tokens of Docs
-- `LDAP_REST_URL` (with its API prefix) and `LDAP_REST_TOKEN`
+- `LDAP_REST_URL` (with its API prefix)
+- `LDAP_REST_HMAC_SERVICE_ID` and `LDAP_REST_HMAC_SECRET`: the requests to ldap-rest are signed with them, so ldap-rest lists `<service id>:<secret>:<label>` in its HMAC credentials
 
 Optional, with their defaults in `src/config.ts`:
 

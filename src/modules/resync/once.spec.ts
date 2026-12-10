@@ -5,7 +5,7 @@ import { runOnce } from './once.ts'
 import type { Resync } from './resync.ts'
 
 const logger = pino({ level: 'silent' })
-const env = { RABBITMQ_URL: 'amqp://x', DOCS_URL: 'http://docs', DOCS_TOKEN: 't', LDAP_REST_URL: 'http://ldap', LDAP_REST_TOKEN: 't' }
+const env = { RABBITMQ_URL: 'amqp://x', DOCS_URL: 'http://docs', DOCS_TOKEN: 't', LDAP_REST_URL: 'http://ldap', LDAP_REST_HMAC_SERVICE_ID: 'docs-side-service', LDAP_REST_HMAC_SECRET: 's' }
 
 describe('the resynchronisation of a scheduled job', () => {
   it('runs once between a connection and its close, and fails the job on a failure', async () => {

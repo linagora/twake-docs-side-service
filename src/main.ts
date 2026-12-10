@@ -20,7 +20,7 @@ const main = async () => {
   const docs = createDocsClient({ baseUrl: config.DOCS_URL, token: config.DOCS_TOKEN })
   const directory = createDirectory({
     ldapRestUrl: config.LDAP_REST_URL,
-    ldapRestToken: config.LDAP_REST_TOKEN,
+    ldapRestHmac: { serviceId: config.LDAP_REST_HMAC_SERVICE_ID, secret: config.LDAP_REST_HMAC_SECRET },
     locatorUrl: config.LOCATOR_URL,
     locatorToken: config.LOCATOR_TOKEN
   })

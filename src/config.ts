@@ -13,7 +13,9 @@ const schema = z.object({
 
   /** ldap-rest, for the members of the organization groups (its API prefix included) */
   LDAP_REST_URL: z.string().url(),
-  LDAP_REST_TOKEN: z.string().min(1),
+  /** The HMAC service id and secret this service signs with, one entry of the HMAC credentials of ldap-rest */
+  LDAP_REST_HMAC_SERVICE_ID: z.string().min(1),
+  LDAP_REST_HMAC_SECRET: z.string().min(1),
   /** The workplace locator of common settings, for the instance of a person nobody else knows */
   LOCATOR_URL: z.string().url().optional(),
   LOCATOR_TOKEN: z.string().optional(),

@@ -1,5 +1,6 @@
 /** Where the people of a group and the instance of a person are read. */
 
+import { createHmac } from 'node:crypto'
 import { segment } from '../infra/segment.ts'
 
 export interface DirectoryMember {
@@ -35,18 +36,30 @@ const MAX_PAGES = 1000
 
 const first = (v: string | string[] | undefined): string | undefined => (Array.isArray(v) ? v[0] : v)
 
+/**
+ * The Authorization of a GET to ldap-rest, signed as its auth/hmac plugin
+ * checks it: the path it signs is the one it receives, API prefix and query
+ * included, and a GET has no body to hash.
+ */
+const signHmac = (url: string, hmac: { serviceId: string; secret: string }): string => {
+  const { pathname, search } = new URL(url)
+  const now = Date.now()
+  const signature = createHmac('sha256', hmac.secret).update(`GET|${pathname}${search}|${now}|`).digest('hex')
+  return `HMAC-SHA256 ${hmac.serviceId}:${now}:${signature}`
+}
+
 export const createDirectory = (options: {
   ldapRestUrl: string
-  ldapRestToken: string
+  ldapRestHmac: { serviceId: string; secret: string }
   locatorUrl?: string
   locatorToken?: string
   fetch?: typeof fetch
   timeoutMs?: number
 }): Directory => {
   const doFetch = options.fetch ?? fetch
-  const get = async <T>(url: string, token: string): Promise<T | null> => {
+  const get = async <T>(url: string, authorization: string): Promise<T | null> => {
     const response = await doFetch(url, {
-      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+      headers: { Authorization: authorization, Accept: 'application/json' },
       signal: AbortSignal.timeout(options.timeoutMs ?? 30_000)
     })
     if (response.status === 404) return null
@@ -60,7 +73,7 @@ export const createDirectory = (options: {
       const members: DirectoryMember[] = []
       for (let page = 1; page <= MAX_PAGES; page++) {
         const url = `${ldap}/v1/organizations/${segment(org)}/groups/${segment(groupId)}/members?limit=1000&page=${page}`
-        const res = await get<MembersPage>(url, options.ldapRestToken)
+        const res = await get<MembersPage>(url, signHmac(url, options.ldapRestHmac))
         // A missing group is not an empty one: a wrong URL would empty every grant of every group
         if (!res) throw new DirectoryError(404, `GET members of ${org}/${groupId}: 404`)
         // A page that says no number of pages would never end the reading
@@ -77,7 +90,7 @@ export const createDirectory = (options: {
     async locate(email) {
       if (!options.locatorUrl) return null
       const url = `${options.locatorUrl.replace(/\/$/, '')}/api/admin/locator/${segment(email)}`
-      const res = await get<{ workplaceFqdn?: unknown; workplace_fqdn?: unknown }>(url, options.locatorToken ?? '')
+      const res = await get<{ workplaceFqdn?: unknown; workplace_fqdn?: unknown }>(url, `Bearer ${options.locatorToken ?? ''}`)
       const fqdn = res?.workplaceFqdn ?? res?.workplace_fqdn
       return typeof fqdn === 'string' && fqdn ? fqdn : null
     }
