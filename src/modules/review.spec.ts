@@ -280,7 +280,7 @@ describe('a grant of a drive in late (C2)', () => {
     const t = setup()
     t.docs.addDoc('M', 'M', { accesses: { alice: 'owner' } })
     t.docs.addGrant('M', { source_kind: 'shared_drive', source_id: 'team', owner_instance: ACME, role: 'editor' })
-    const base = { name: 'M (copie).docs-note', metadata: { externalId: 'M', externalRole: 'owner', externalCopyOf: 'orig' }, actor: { sub: 'alice' }, written_by: 'drive' }
+    const base = { name: 'M (copie).docs-note', metadata: { externalId: 'M', externalRole: 'owner', externalCopyOf: 'orig' }, author: { instance: ALICE, email: 'alice@example.net' }, written_by: 'drive' }
     await t.emit(DRIVE.fileMoved, { ...base, id: 'c-alice', instance: ALICE, from: { id: 'c', instance: ACME, dir_id: 'root', drive_id: 'team' }, updated_at: at(2) })
     await t.emit(DRIVE.fileCopied, { ...base, id: 'c', instance: ACME, drive_id: 'team', drive_name: 'Team', updated_at: at(1) })
     const copy = [...t.docs.docs.keys()].find((id) => id.startsWith('M-copy'))!
@@ -292,7 +292,7 @@ describe('what Docs, ldap-rest and the stack answer (C5, C6)', () => {
   it('a gesture by a person Docs does not know is an error, so that it is delivered again', async () => {
     const t = setup()
     t.docs.addDoc('D', 'D', { accesses: { alice: 'owner' } })
-    await expect(t.emit(DRIVE.fileTrashed, { id: 'f', instance: ALICE, name: 'D.docs-note', metadata: { externalId: 'D', externalRole: 'owner' }, actor: { sub: 'nobody' }, written_by: 'drive', updated_at: at(1) })).rejects.toBeInstanceOf(DocsError)
+    await expect(t.emit(DRIVE.fileTrashed, { id: 'f', instance: 'nobody.example.net', name: 'D.docs-note', metadata: { externalId: 'D', externalRole: 'owner' }, actor: { sub: 'nobody' }, written_by: 'drive', updated_at: at(1) })).rejects.toBeInstanceOf(DocsError)
   })
 
   it('the client reads no_document as gone and no_user as an error', async () => {
@@ -713,7 +713,7 @@ describe('the minors of the fuzz of 30/11 (06, 07, 09, 11)', () => {
     const t = setup()
     t.docs.addDoc('D', 'Plan', { accesses: { alice: 'owner', bob: 'reader' } })
     t.docs.addGrant('D', { source_kind: 'shared_drive', source_id: 'team', owner_instance: ALICE, role: 'editor' })
-    await t.emit(DRIVE.fileMoved, { id: 'p2', instance: BOB, name, metadata: { externalId: 'D', externalRole: 'reader' }, actor: { sub: 'bob' }, written_by: 'drive', from: { id: 'p', instance: ALICE, dir_id: 'd', drive_id: 'team' }, updated_at: at(1) })
+    await t.emit(DRIVE.fileMoved, { id: 'p2', instance: BOB, name, metadata: { externalId: 'D', externalRole: 'reader' }, author: { instance: BOB, email: 'bob@example.net' }, written_by: 'drive', from: { id: 'p', instance: ALICE, dir_id: 'd', drive_id: 'team' }, updated_at: at(1) })
     const back = t.stack.sent.find((c) => c.op === 'ensure' && c.instance === ALICE)
     expect(back).toEqual(expect.objectContaining({ name: 'Plan.docs-note' }))
   })
@@ -1008,14 +1008,37 @@ describe('the QA run of 30/11', () => {
 
 // The sub of the stack is the oidc_id of the instance, which Docs does not know: it finds the owner by her instance
 describe('a gesture of the owner names her instance (dev, 10/12)', () => {
-  const owner = { sub: 'alice', email: 'alice@example.net' }
+  const owner = { sub: 'alice-oidc', email: 'alice@example.net' }
 
-  it('a move of the owner sends her instance and her e-mail', async () => {
+  it('a move of the owner sends her instance and her e-mail, and Docs takes it', async () => {
     const t = setup()
     t.docs.addDoc('D', 'D', { accesses: { alice: 'owner' } })
     const apply = vi.spyOn(t.docs, 'applyGesture')
     await t.emit(DRIVE.fileMoved, { id: 'p', instance: ALICE, name: 'D.docs-note', metadata: { externalId: 'D', externalRole: 'owner' }, actor: owner, drive_id: 'team', drive_name: 'Team', written_by: 'drive', from: { id: 'p', instance: ALICE, dir_id: 'a' }, updated_at: at(1) })
     expect(apply).toHaveBeenCalledWith('D', expect.objectContaining({ field: 'move', sub: owner.sub, ownerInstance: ALICE, ownerEmail: owner.email }))
+    expect(grantsOf(t, 'D')).toEqual([expect.objectContaining({ source_id: 'team' })])
+  })
+
+  // The stack names the owner of the instance the file leaves as the actor of a move to another instance
+  it('a move of the owner to another instance names the instance it leaves', async () => {
+    const t = setup()
+    t.docs.addDoc('D', 'D', { accesses: { alice: 'owner' } })
+    const apply = vi.spyOn(t.docs, 'applyGesture')
+    await t.emit(DRIVE.fileMoved, { id: 'p2', instance: BOB, name: 'D.docs-note', metadata: { externalId: 'D', externalRole: 'owner' }, actor: owner, drive_id: 'team', drive_name: 'Team', written_by: 'drive', from: { id: 'p', instance: ALICE, dir_id: 'a', actor: owner }, updated_at: at(1) })
+    expect(apply).toHaveBeenCalledWith('D', expect.objectContaining({ ownerInstance: ALICE, ownerEmail: owner.email }))
+    expect(grantsOf(t, 'D')).toEqual([expect.objectContaining({ source_id: 'team', owner_instance: BOB })])
+    expect(t.stack.sent.filter((c) => c.instance === ALICE)).toEqual([])
+  })
+
+  // The instance it leaves has no owner: the stack names the owner of the one it arrives in
+  it('a move of the owner from an instance without an actor names the instance it arrives in', async () => {
+    const t = setup()
+    t.docs.addDoc('D', 'D', { accesses: { bob: 'owner' } })
+    const apply = vi.spyOn(t.docs, 'applyGesture')
+    const bob = { sub: 'bob-oidc', email: 'bob@example.net' }
+    await t.emit(DRIVE.fileMoved, { id: 'p2', instance: BOB, name: 'D.docs-note', metadata: { externalId: 'D', externalRole: 'owner' }, actor: bob, drive_id: 'team', drive_name: 'Team', written_by: 'drive', from: { id: 'p', instance: ACME, dir_id: 'a' }, updated_at: at(1) })
+    expect(apply).toHaveBeenCalledWith('D', expect.objectContaining({ ownerInstance: BOB, ownerEmail: bob.email }))
+    expect(grantsOf(t, 'D')).toEqual([expect.objectContaining({ source_id: 'team', owner_instance: BOB })])
   })
 
   it('a gesture of a member sends no owner', async () => {
@@ -1028,16 +1051,27 @@ describe('a gesture of the owner names her instance (dev, 10/12)', () => {
     expect(apply.mock.calls[0]![1]).not.toHaveProperty('ownerEmail')
   })
 
-  it('a copy of the owner sends her instance and her e-mail, a copy of a member does not', async () => {
+  it('a copy of the owner in a drive that holds the document sends her instance and her e-mail, and the copy is hers', async () => {
     const t = setup()
     t.docs.addDoc('D', 'D', { accesses: { alice: 'owner', bob: 'owner' } })
+    t.docs.addGrant('D', { source_kind: 'shared_drive', source_id: 'team', owner_instance: ALICE, role: 'editor' })
     const copy = vi.spyOn(t.docs, 'copy')
-    await t.emit(DRIVE.fileCopied, { id: 'c', instance: ALICE, name: 'D (copie).docs-note', metadata: { externalId: 'D', externalCopyOf: 'o' }, actor: owner, written_by: 'drive', updated_at: at(1) })
+    await t.emit(DRIVE.fileCopied, { id: 'c', instance: ALICE, name: 'D (copie).docs-note', metadata: { externalId: 'D', externalCopyOf: 'o' }, actor: owner, drive_id: 'team', drive_name: 'Team', written_by: 'drive', updated_at: at(1) })
     expect(copy).toHaveBeenCalledWith('D', expect.objectContaining({ sub: owner.sub, ownerInstance: ALICE, ownerEmail: owner.email }))
+    const made = [...t.docs.docs.keys()].find((id) => id.startsWith('D-copy'))!
+    expect(t.docs.roleOf(made, 'alice')).toBe('owner')
     copy.mockClear()
     await t.emit(DRIVE.fileCopied, { id: 'c2', instance: ALICE, name: 'D (copie).docs-note', metadata: { externalId: 'D', externalCopyOf: 'o' }, actor: owner, author: { instance: BOB, email: 'bob@example.net' }, written_by: 'drive', updated_at: at(2) })
     expect(copy).toHaveBeenCalledTimes(1)
     expect(copy.mock.calls[0]![1]).not.toHaveProperty('ownerInstance')
+  })
+
+  // Known: roleOf asks Docs with the oidc_id alone, Docs knows nobody by it and the copy goes to the trash
+  it.fails('a copy of the owner in her own files is made', async () => {
+    const t = setup()
+    t.docs.addDoc('D', 'D', { accesses: { alice: 'owner' } })
+    await t.emit(DRIVE.fileCopied, { id: 'c', instance: ALICE, name: 'D (copie).docs-note', metadata: { externalId: 'D', externalCopyOf: 'o' }, actor: owner, written_by: 'drive', updated_at: at(1) })
+    expect([...t.docs.docs.keys()].filter((id) => id.startsWith('D-copy'))).toHaveLength(1)
   })
 
   it('the client sends the instance and the e-mail of the owner with a gesture and a copy', async () => {

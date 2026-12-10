@@ -129,7 +129,7 @@ describe('the grant of a drive on a document created there', () => {
 
   it('is not posed after a move that was done, nor once the creator is no longer the owner', async () => {
     await create()
-    await t.emit(DRIVE.fileMoved, { id: 'p', instance: ACME, name: 'M.docs-note', metadata: { externalId: 'M' }, by: 'owner', actor: { sub: 'alice' }, drive_id: '', from: { id: 'p', instance: ACME, dir_id: 'x-root', drive_id: 'x' } })
+    await t.emit(DRIVE.fileMoved, { id: 'p', instance: ACME, name: 'M.docs-note', metadata: { externalId: 'M' }, by: 'member', author: { instance: ALICE, email: 'alice@example.net' }, drive_id: '', from: { id: 'p', instance: ACME, dir_id: 'x-root', drive_id: 'x' } })
     await t.echoes()
     expect(t.drives('M')).toEqual([])
     await create()
