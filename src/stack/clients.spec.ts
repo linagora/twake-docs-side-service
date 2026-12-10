@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest'
-import { createDirectory } from '../directory/directory.ts'
+import { createHmac } from 'node:crypto'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createDirectory, DirectoryError } from '../directory/directory.ts'
 import { createDocsClient } from '../product/api.ts'
 import { createStack } from './commands.ts'
 
@@ -112,15 +113,19 @@ describe('the Docs client', () => {
 })
 
 describe('the directory', () => {
+  const ldapRestHmac = { serviceId: 'docs-side-service', secret: 'a-secret-of-at-least-thirty-two-chars' }
+
+  afterEach(() => vi.useRealTimers())
+
   it('reads every page of the members of a group, and falls back on the locator', async () => {
-    const urls: string[] = []
+    const calls: { url: string; authorization: string | null }[] = []
     const directory = createDirectory({
       ldapRestUrl: 'http://ldap-rest/api',
-      ldapRestToken: 't',
+      ldapRestHmac,
       locatorUrl: 'http://settings',
       locatorToken: 'k',
-      fetch: async (url) => {
-        urls.push(String(url))
+      fetch: async (url, init) => {
+        calls.push({ url: String(url), authorization: new Headers(init?.headers).get('Authorization') })
         if (String(url).includes('locator')) return String(url).includes('nobody') ? json({}, 404) : json({ workplaceFqdn: 'bob.example.net' })
         const page = Number(new URL(String(url)).searchParams.get('page'))
         return json({ members: [{ uid: `u${page}`, mail: [`U${page}@example.net`], workplaceFqdn: `u${page}.example.net` }], pagination: { totalPages: 2 } })
@@ -130,8 +135,34 @@ describe('the directory', () => {
       { email: 'u1@example.net', sub: 'u1', workplaceFqdn: 'u1.example.net' },
       { email: 'u2@example.net', sub: 'u2', workplaceFqdn: 'u2.example.net' }
     ])
-    expect(urls[0]).toBe('http://ldap-rest/api/v1/organizations/acme/groups/rh/members?limit=1000&page=1')
+    expect(calls[0]?.url).toBe('http://ldap-rest/api/v1/organizations/acme/groups/rh/members?limit=1000&page=1')
     expect(await directory.locate('bob@example.net')).toBe('bob.example.net')
     expect(await directory.locate('nobody@example.net')).toBe(null)
+    expect(calls.at(-1)?.authorization).toBe('Bearer k')
+  })
+
+  it('signs each call to ldap-rest as its HMAC plugin checks it: prefix and query in the path, no body', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(1_765_000_000_000)
+    const authorizations: (string | null)[] = []
+    const directory = createDirectory({
+      ldapRestUrl: 'http://ldap-rest/api/',
+      ldapRestHmac,
+      fetch: async (_url, init) => (authorizations.push(new Headers(init?.headers).get('Authorization')), json({ members: [], pagination: { totalPages: 1 } }))
+    })
+    await directory.groupMembers('acme', 'r&d')
+    const signed = 'GET|/api/v1/organizations/acme/groups/r%26d/members?limit=1000&page=1|1765000000000|'
+    const signature = createHmac('sha256', ldapRestHmac.secret).update(signed).digest('hex')
+    expect(authorizations).toEqual([`HMAC-SHA256 docs-side-service:1765000000000:${signature}`])
+  })
+
+  it('says whether a group lies in the organization, and has no answer when ldap-rest has none', async () => {
+    const answering = (status: number) =>
+      createDirectory({ ldapRestUrl: 'http://ldap-rest/api', ldapRestHmac, fetch: async () => json({ id: 'rh' }, status) })
+    expect(await answering(200).groupExists('acme', 'rh')).toBe(true)
+    expect(await answering(404).groupExists('acme', 'rh')).toBe(false)
+    expect(await answering(410).groupExists('acme', 'rh')).toBe(false)
+    await expect(answering(401).groupExists('acme', 'rh')).rejects.toBeInstanceOf(DirectoryError)
+    await expect(answering(500).groupExists('acme', 'rh')).rejects.toBeInstanceOf(DirectoryError)
   })
 })

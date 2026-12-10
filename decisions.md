@@ -24,3 +24,10 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Decided by: agent (orchestrator), to be confirmed by Crash-- (CTO)
 - Why: a link on a folder gives rights on files, not on documents.
 - Scope: rename, trash, restore, move and copy. A stack that does not name who makes a gesture gets none done: it is deployed first.
+
+## 2026-12-10, [Architecture] Only the side service calls ldap-rest, signed with HMAC
+
+- Decision: the side service signs its calls to ldap-rest with HMAC-SHA256 (`LDAP_REST_HMAC_SERVICE_ID`, `LDAP_REST_HMAC_SECRET`). It answers Docs whether a group lies in an organization on `GET /v1/organizations/:org/groups/:group/exists`, behind the bearer `API_TOKEN`, with `{exists}` or a 503.
+- Decided by: Crash-- (CTO) for the HMAC and the single caller; agent (orchestrator) for the route, to be confirmed by Crash-- (CTO)
+- Why: ldap-rest checks HMAC signatures, and one service holding its key is one key to rotate.
+- Scope: the signature is computed with node:crypto, as ldap-rest-client 1.7.0 exports no signer. Docs still poses the group grant itself.

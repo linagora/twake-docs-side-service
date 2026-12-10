@@ -16,6 +16,7 @@ import { createPointers, pointerName, titleOf } from './pointers/reconcile.ts'
 import { buildLanguageMapper } from './settings/language.ts'
 
 const logger = pino({ level: 'silent' })
+const ldapRestHmac = { serviceId: 'docs-side-service', secret: 's' }
 const options = { suffix: '.docs-note', mime: 'application/vnd.twake.docs', folder: 'Docs', app: 'docs-side-service', batchSize: 200 }
 const ACME = 'acme.example.net'
 const ALICE = 'alice.example.net'
@@ -303,7 +304,7 @@ describe('what Docs, ldap-rest and the stack answer (C5, C6)', () => {
 
   it('a 404 of ldap-rest is an error, not an empty group', async () => {
     const fetch = (async () => new Response('<html>Not Found</html>', { status: 404 })) as typeof globalThis.fetch
-    const directory = createDirectory({ ldapRestUrl: 'http://ldap-without-prefix', ldapRestToken: 't', fetch })
+    const directory = createDirectory({ ldapRestUrl: 'http://ldap-without-prefix', ldapRestHmac, fetch })
     await expect(directory.groupMembers('acme', 'rh')).rejects.toBeInstanceOf(DirectoryError)
   })
 })
@@ -757,7 +758,7 @@ describe('the pages of ldap-rest (fuzz of 30/11, 12)', () => {
       if (calls > 50) throw new Error('the pages never end')
       return new Response(JSON.stringify(page), { status: 200 })
     }) as unknown as typeof globalThis.fetch
-    return { directory: createDirectory({ ldapRestUrl: 'http://ldap', ldapRestToken: 't', fetch }), calls: () => calls }
+    return { directory: createDirectory({ ldapRestUrl: 'http://ldap', ldapRestHmac, fetch }), calls: () => calls }
   }
 
   it('a page without a number of pages ends the reading with a DirectoryError, never a loop', async () => {
@@ -775,7 +776,7 @@ describe('the pages of ldap-rest (fuzz of 30/11, 12)', () => {
 
   it('a locator that answers no string locates nobody', async () => {
     const fetch = (async () => new Response(JSON.stringify({ workplaceFqdn: 42 }), { status: 200 })) as unknown as typeof globalThis.fetch
-    const directory = createDirectory({ ldapRestUrl: 'http://ldap', ldapRestToken: 't', locatorUrl: 'http://locator', fetch })
+    const directory = createDirectory({ ldapRestUrl: 'http://ldap', ldapRestHmac, locatorUrl: 'http://locator', fetch })
     expect(await directory.locate('bob@example.net')).toBe(null)
   })
 })
@@ -807,7 +808,7 @@ describe('the paths of the clients (fuzz of 30/11, 10 and 12-minor)', () => {
   it('an id of the directory is one segment of its path', async () => {
     const urls: string[] = []
     const fetch = (async (url: string) => (urls.push(url), new Response('{"members":[],"pagination":{"totalPages":1}}', { status: 200 }))) as unknown as typeof globalThis.fetch
-    const directory = createDirectory({ ldapRestUrl: 'http://ldap', ldapRestToken: 't', fetch })
+    const directory = createDirectory({ ldapRestUrl: 'http://ldap', ldapRestHmac, fetch })
     await expect(directory.groupMembers('..', 'g')).rejects.toThrow()
     await expect(directory.groupMembers('acme', '.')).rejects.toThrow()
     await expect(directory.groupMembers('acme', '..')).rejects.toMatchObject({ name: 'MalformedEventError' })
