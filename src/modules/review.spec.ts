@@ -38,7 +38,9 @@ const setup = () => {
   /** An event at a given time */
   const at_ = (type: string, payload: unknown, time: string) => {
     const by = type.startsWith('com.twake.drive.file.') && (payload as { written_by?: string }).written_by !== options.app && { by: 'author' in (payload as object) ? 'member' : 'owner' }
-    return routes[type]!({ source: 'test', id: `e${n++}`, type, payload: by ? { ...by, ...(payload as object) } : payload, time })
+    // As the stack: every file event names the type of the file
+    const file = type.startsWith('com.twake.drive.file.') && { mime: options.mime, ...by }
+    return routes[type]!({ source: 'test', id: `e${n++}`, type, payload: file ? { ...file, ...(payload as object) } : payload, time })
   }
   const emit = (type: string, payload: unknown) => at_(type, payload, new Date().toISOString())
   for (const who of ['alice', 'bob', 'mallory', 'frank']) docs.addUser(who, `${who}@example.net`)
@@ -1118,5 +1120,37 @@ describe('a gesture of the owner names her instance (dev, 10/12)', () => {
     await docs.applyGesture('D', { field: 'trash', asOf: at(1), sub: owner.sub, ownerInstance: ALICE, ownerEmail: owner.email })
     await docs.copy('D', { key: 'k', sub: owner.sub, title: 'T', ownerInstance: ALICE, ownerEmail: owner.email })
     expect(bodies.map((b) => [b['owner_instance'], b['owner_email']])).toEqual([[ALICE, owner.email], [ALICE, owner.email]])
+  })
+})
+
+// Another app may write pointers in Drive too: the service commands nothing on them, whatever the gesture
+describe('the pointers of another app are not the service’s', () => {
+  const GRIST = 'application/vnd.twake.grist'
+  const other = { instance: ALICE, name: 'Budget.grist', mime: GRIST, metadata: { externalId: 'G', externalRole: 'owner' }, actor: { sub: 'alice', email: 'alice@example.net' }, written_by: 'drive', updated_at: at(1) }
+
+  it('a copy of one in her own files is left alone', async () => {
+    const t = setup()
+    t.docs.addDoc('G', 'G', { accesses: { alice: 'owner' } })
+    await t.emit(DRIVE.fileCopied, { ...other, id: 'c', metadata: { ...other.metadata, externalCopyOf: 'o' } })
+    expect(t.stack.sent).toEqual([])
+    expect(t.docs.calls).toEqual([])
+  })
+
+  it('a pointer of Docs, named by its type, is still handled', async () => {
+    const t = setup()
+    t.docs.addDoc('D', 'D', { accesses: { alice: 'owner' } })
+    const docs = { ...other, name: 'D.docs-note', mime: 'application/vnd.twake.docs', metadata: { externalId: 'D', externalRole: 'owner' } }
+    await t.emit(DRIVE.fileTrashed, { ...docs, id: 'p' })
+    expect(t.docs.docs.get('D')!.deleted).toBe(true)
+    await t.emit(DRIVE.fileCopied, { ...docs, id: 'c', name: 'D (copie).docs-note', metadata: { externalId: 'D', externalCopyOf: 'o' }, updated_at: at(2) })
+    expect(t.docs.copies.size).toBe(1)
+  })
+
+  it.each([DRIVE.fileCreated, DRIVE.fileUpdated, DRIVE.fileTrashed, DRIVE.fileRestored, DRIVE.fileMoved])('%s of one changes nothing', async (type) => {
+    const t = setup()
+    t.docs.addDoc('G', 'G', { accesses: { alice: 'owner' } })
+    await t.emit(type, { ...other, id: 'p', drive_id: 'team', from: { id: 'p', instance: BOB, dir_id: 'a', actor: { sub: 'bob' } } })
+    expect(t.stack.sent).toEqual([])
+    expect(t.docs.calls).toEqual([])
   })
 })
