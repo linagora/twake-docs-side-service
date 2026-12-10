@@ -170,7 +170,7 @@ describe('stories, without a database', () => {
     t.stack.addDrive(ACME, { id: 'team', name: 'Équipe', rootIds: ['root'], members: [{ instance: BOB, email: 'bob@example.net', readOnly: false, status: 'ready' }] })
     t.stack.put(ACME, { externalId: 'S', name: 'S.docs-note', dirId: 'root', driveId: 'team' })
     // The pointer arrives in the drive: Drive moved it, the stack tells it
-    await t.emit(DRIVE.fileMoved, { id: t.stack.pointerOf(ACME, 'S')!.fileId, instance: ACME, name: 'S.docs-note', metadata: { externalId: 'S' }, drive_id: 'team', drive_name: 'Équipe', actor: { sub: 'alice' }, from: { id: 'x', instance: ALICE, dir_id: 'd', drive_id: '' } })
+    await t.emit(DRIVE.fileMoved, { id: t.stack.pointerOf(ACME, 'S')!.fileId, instance: ACME, name: 'S.docs-note', metadata: { externalId: 'S' }, drive_id: 'team', drive_name: 'Équipe', actor: { sub: 'alice' }, from: { id: 'x', instance: ALICE, dir_id: 'd', drive_id: '', actor: { sub: 'alice' } } })
     expect(t.docs.grantsById.size).toBe(1)
     const [grant] = await t.docs.grants()
     expect(grant!.name).toBe('Équipe')
@@ -189,7 +189,7 @@ describe('stories, without a database', () => {
         await t.emit(DRIVE.fileCreated, { id: p.fileId, instance, name: p.name, metadata: { externalId: docId }, drive_id: p.driveId, drive_name: 'Other', written_by: options.app })
     }
     const refused = (seconds = 0) => ({
-      id: 'fr', instance: BOB, name: 'M.docs-note', metadata: { externalId: 'M', externalRole: 'reader' }, actor: { sub: 'bob' }, drive_id: '',
+      id: 'fr', instance: BOB, name: 'M.docs-note', metadata: { externalId: 'M', externalRole: 'reader' }, author: { instance: BOB, email: 'bob@example.net' }, drive_id: '',
       from: { id: 'fo', instance: ACME, dir_id: 'other-root', drive_id: 'other' }, written_by: 'drive', updated_at: at(seconds)
     })
     beforeEach(() => {
@@ -460,7 +460,7 @@ describe('stories, without a database', () => {
     t.stack.files.get(ALICE)!.delete(copy.fileId)
     const arrived = t.stack.put(ACME, { externalId: 'M', name: copy.name, copyOf: original.fileId, dirId: 'root' })
     const base = { name: copy.name, metadata: { externalId: 'M', externalCopyOf: original.fileId }, written_by: 'drive', actor: { sub: 'alice' } }
-    await t.emit(DRIVE.fileMoved, { ...base, id: arrived.fileId, instance: ACME, from: { id: copy.fileId, instance: ALICE, dir_id: 'docs', drive_id: '' } })
+    await t.emit(DRIVE.fileMoved, { ...base, id: arrived.fileId, instance: ACME, from: { id: copy.fileId, instance: ALICE, dir_id: 'docs', drive_id: '', actor: { sub: 'alice' } } })
     await t.emit(DRIVE.fileCopied, { ...base, id: copy.fileId, instance: ALICE })
     const copies = [...t.docs.docs.keys()].filter((id) => id.startsWith('M-copy'))
     expect(copies).toHaveLength(1)
@@ -547,8 +547,8 @@ describe('stories, without a database', () => {
       updated_at: at(seconds),
       ...extra
     })
-    const into = (doc: string) => move(doc, { instance: ACME, drive_id: 'team', drive_name: 'Équipe', from: { id: 'old', instance: ALICE, dir_id: 'docs', drive_id: '' } }, 1)
-    const out = (doc: string) => move(doc, { from: { id: `file-${doc}`, instance: ACME, dir_id: 'root', drive_id: 'team' } }, 2)
+    const into = (doc: string) => move(doc, { instance: ACME, drive_id: 'team', drive_name: 'Équipe', from: { id: 'old', instance: ALICE, dir_id: 'docs', drive_id: '', actor: { sub: 'alice' } } }, 1)
+    const out = (doc: string) => move(doc, { actor: undefined, by: 'member', author: { instance: ALICE, email: 'alice@example.net' }, from: { id: `file-${doc}`, instance: ACME, dir_id: 'root', drive_id: 'team' } }, 2)
     const deliver = (type: string, payload: object) => other[type]!({ source: 'test', id: 'r', type, payload, time: at(9) })
     for (const doc of ['Y1', 'Y2']) t.docs.addDoc(doc, doc, { accesses: { alice: 'owner' } })
     await Promise.all([t.emit(DRIVE.fileMoved, into('Y1')), deliver(DRIVE.fileMoved, out('Y1'))])
@@ -561,7 +561,7 @@ describe('stories, without a database', () => {
     t.docs.addDoc('X', 'X', { accesses: { alice: 'owner', bob: 'editor' } })
     t.docs.addDoc('Z', 'Z', { accesses: { alice: 'owner', bob: 'reader' } })
     // A refused move goes back, a refused trash is restored, a rename refused comes back, a copy is ensured
-    await t.emit(DRIVE.fileMoved, { id: 'x1', instance: ACME, name: 'X.docs-note', metadata: { externalId: 'X', externalRole: 'editor' }, drive_id: 'team', actor: { sub: 'bob' }, from: { id: 'old', instance: BOB, dir_id: 'bob-folder', drive_id: '' }, updated_at: at(1) })
+    await t.emit(DRIVE.fileMoved, { id: 'x1', instance: ACME, name: 'X.docs-note', metadata: { externalId: 'X', externalRole: 'editor' }, drive_id: 'team', actor: { sub: 'bob' }, from: { id: 'old', instance: BOB, dir_id: 'bob-folder', drive_id: '', actor: { sub: 'bob' } }, updated_at: at(1) })
     await t.emit(DRIVE.fileTrashed, { id: 'x2', instance: BOB, name: 'X.docs-note', metadata: { externalId: 'X', externalRole: 'editor' }, actor: { sub: 'bob' }, updated_at: at(2) })
     await t.emit(DRIVE.fileUpdated, { id: 'z1', instance: BOB, name: 'Mine.docs-note', metadata: { externalId: 'Z', externalRole: 'reader' }, actor: { sub: 'bob' }, updated_at: at(3) })
     await t.emit(DRIVE.fileCopied, { id: 'c1', instance: ALICE, name: 'Z (copie).docs-note', metadata: { externalId: 'Z' }, actor: { sub: 'alice' }, updated_at: at(4) })
@@ -617,8 +617,8 @@ describe('stories, without a database', () => {
 
   it('S*: a move delivered after a newer one changes nothing', async () => {
     t.docs.addDoc('X', 'X', { accesses: { alice: 'owner' } })
-    const into = { id: 'x-in', instance: ACME, name: 'X.docs-note', metadata: { externalId: 'X', externalRole: 'owner' }, drive_id: 'team', drive_name: 'Équipe', actor: { sub: 'alice' }, from: { id: 'x-old', instance: ALICE, dir_id: 'docs', drive_id: '' }, updated_at: at(1) }
-    const out = { id: 'x-out', instance: ALICE, name: 'X.docs-note', metadata: { externalId: 'X', externalRole: 'owner' }, actor: { sub: 'alice' }, from: { id: 'x-in', instance: ACME, dir_id: 'root', drive_id: 'team' }, updated_at: at(2) }
+    const into = { id: 'x-in', instance: ACME, name: 'X.docs-note', metadata: { externalId: 'X', externalRole: 'owner' }, drive_id: 'team', drive_name: 'Équipe', actor: { sub: 'alice' }, from: { id: 'x-old', instance: ALICE, dir_id: 'docs', drive_id: '', actor: { sub: 'alice' } }, updated_at: at(1) }
+    const out = { id: 'x-out', instance: ALICE, name: 'X.docs-note', metadata: { externalId: 'X', externalRole: 'owner' }, author: { instance: ALICE, email: 'alice@example.net' }, from: { id: 'x-in', instance: ACME, dir_id: 'root', drive_id: 'team' }, updated_at: at(2) }
     await t.emit(DRIVE.fileMoved, into)
     expect(t.docs.grantsById.size).toBe(1)
     await t.emit(DRIVE.fileMoved, out)
@@ -637,7 +637,7 @@ describe('stories, without a database', () => {
       await t.docs.putGrantMembers(team, [{ email: 'frank@example.net' }, { email: 'gina@example.net' }], at(0))
       expect(t.docs.roleOf('X', 'frank')).toBe('editor')
     }
-    const move = (extra: object) => ({ id: 'x', instance: ACME, name: 'X.docs-note', metadata: { externalId: 'X', externalRole: 'owner' }, drive_id: 'projet', drive_name: 'Projet', actor: { sub: 'alice' }, from: { id: 'x', instance: ACME, dir_id: 'root', drive_id: 'team' }, updated_at: at(2), ...extra })
+    const move = (extra: object) => ({ id: 'x', instance: ACME, name: 'X.docs-note', metadata: { externalId: 'X', externalRole: 'owner' }, drive_id: 'projet', drive_name: 'Projet', author: { instance: ALICE, email: 'alice@example.net' }, from: { id: 'x', instance: ACME, dir_id: 'root', drive_id: 'team' }, updated_at: at(2), ...extra })
 
     it('gives the document to the members of the drive entered at once', async () => {
       await setupMove()
@@ -698,7 +698,7 @@ describe('stories, without a database', () => {
     t.docs.addDoc('X', 'X', { accesses: { alice: 'owner', bob: 'editor' } })
     t.stack.put(ACME, { externalId: 'X', name: 'X.docs-note', dirId: 'root', driveId: 'team' })
     const arrived = t.stack.pointerOf(ACME, 'X')!
-    await t.emit(DRIVE.fileMoved, { id: arrived.fileId, instance: ACME, name: 'X.docs-note', metadata: { externalId: 'X', externalRole: 'editor' }, drive_id: 'team', actor: { sub: 'bob' }, from: { id: 'old', instance: BOB, dir_id: 'bob-folder', drive_id: '' } })
+    await t.emit(DRIVE.fileMoved, { id: arrived.fileId, instance: ACME, name: 'X.docs-note', metadata: { externalId: 'X', externalRole: 'editor' }, drive_id: 'team', actor: { sub: 'bob' }, from: { id: 'old', instance: BOB, dir_id: 'bob-folder', drive_id: '', actor: { sub: 'bob' } } })
     expect(t.stack.pointerOf(ACME, 'X')).toBe(null)
     expect(t.stack.pointerOf(BOB, 'X')?.dirId).toBe('bob-folder')
     expect(t.docs.grantsById.size).toBe(0)

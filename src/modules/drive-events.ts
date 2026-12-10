@@ -30,7 +30,7 @@ const file = z.object({
   creation_proof: z.string().optional(),
   updated_at: z.iso.datetime({ offset: true }).optional(),
   from: z
-    .object({ id: z.string(), instance: z.string(), dir_id: z.string().optional(), drive_id: z.string().optional(), name: z.string().optional() })
+    .object({ id: z.string(), instance: z.string(), dir_id: z.string().optional(), drive_id: z.string().optional(), name: z.string().optional(), actor: z.object({ sub: z.string() }).optional() })
     .optional()
 })
 
@@ -42,7 +42,7 @@ const REFUSED_NAME = /^[\s\u0085]*$|[/\x00\n\r]/
 const UNPROVEN_RETRY_MS = 10_000
 type FileData = z.infer<typeof file>
 /** With the date of the gesture: the stack's, else the time of the event, else now */
-type FileEvent = FileData & { updated_at: string; nobody?: boolean }
+type FileEvent = FileData & { updated_at: string; nobody?: boolean; actorInstance: string }
 
 /**
  * The members of the drive a move enters, for Docs to give them the document at once (MOV-22); none from a stack of
@@ -85,8 +85,8 @@ export const driveRoutes = (deps: {
    * Who did the gesture, as Docs identifies her: a member by her e-mail on her instance, never the e-mail alone; the
    * owner by her instance too, as the sub of the stack is the oidc_id of the instance and not the sub of Docs
    */
-  const authorOf = (f: FileData) =>
-    f.author ? { authorEmail: f.author.email, authorInstance: f.author.instance } : f.actor ? { ownerInstance: f.instance, ownerEmail: f.actor.email } : {}
+  const authorOf = (f: FileEvent) =>
+    f.author ? { authorEmail: f.author.email, authorInstance: f.author.instance } : f.actor ? { ownerInstance: f.actorInstance, ownerEmail: f.actor.email } : {}
   /**
    * The stack omits the e-mail of a member it has none for. Docs knows an author by her instance and her e-mail
    * together: without the e-mail nobody can tell who she is, and her gesture is refused as an unknown author's.
@@ -128,7 +128,13 @@ export const driveRoutes = (deps: {
 
   const withPointer = (handler: (f: FileEvent, externalId: string) => Promise<void>): Handler => async (event) => {
     const parsed = parse(file, event)
-    const f: FileEvent = { ...parsed, ...gestureOf(parsed), updated_at: parsed.updated_at ?? event.time ?? new Date().toISOString() }
+    const f: FileEvent = {
+      ...parsed,
+      ...gestureOf(parsed),
+      updated_at: parsed.updated_at ?? event.time ?? new Date().toISOString(),
+      // The actor of a move is the owner of the instance it leaves, or of the one it arrives in when the first has none
+      actorInstance: event.type === DRIVE.fileMoved && parsed.from?.actor ? parsed.from.instance : parsed.instance
+    }
     const externalId = pointerOf(f)
     if (!externalId || own(f)) return
     await handler(f, externalId)

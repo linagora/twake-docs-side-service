@@ -362,9 +362,10 @@ export class FakeDocs implements Docs {
     const doc = this.docs.get(documentId)
     if (!doc) return 'gone'
     // The author, when given, is the person who acts: her rights count, not the sub of the owner of the instance
-    const acting = g.authorEmail ? this.accountOf(g.authorEmail, g.authorInstance) : g.sub
+    if (!g.authorEmail && g.ownerInstance && this.ownerOf(g.ownerInstance, g.ownerEmail) === 'none') throw new DocsError(404, 'no_user', 'no_user', true)
+    const acting = g.authorEmail ? this.accountOf(g.authorEmail, g.authorInstance) : g.ownerInstance ? this.ownerOf(g.ownerInstance, g.ownerEmail) : g.sub
     if (acting === 'none' || acting === 'refused') return 'forbidden'
-    if (!g.authorEmail && g.sub && !this.people.has(g.sub)) throw new DocsError(404, 'no_user', 'no_user', true)
+    if (!g.authorEmail && !g.ownerInstance && g.sub && !this.people.has(g.sub)) throw new DocsError(404, 'no_user', 'no_user', true)
     const kept = g.field === 'restore' ? 'trash' : g.field
     const date = this.gestures.get(documentId)?.[kept]
     if (date && g.asOf < date) return 'stale'
@@ -416,17 +417,29 @@ export class FakeDocs implements Docs {
   /** As Docs: the one account with this e-mail on this instance; 'none' when the instance has no account (404), 'refused' for an e-mail that does not match or several accounts (403) */
   private accountOf(email: string, instance: string | undefined): string | 'none' | 'refused' {
     if (!instance) return 'refused'
-    const host = (i: string | null) => (i ?? '').replace(/^https?:\/\//, '').replace(/\/$/, '').toLowerCase()
-    const onInstance = [...this.people].filter(([, u]) => host(u.workplace_fqdn) === host(instance))
+    const onInstance = this.onInstance(instance)
     if (onInstance.length === 0) return 'none'
     const found = onInstance.filter(([, u]) => u.email.toLowerCase() === email.toLowerCase())
     return found.length === 1 ? found[0]![0] : 'refused'
   }
 
-  async copy(documentId: string, copy: { key: string; sub: string; title: string; authorEmail?: string; authorInstance?: string }) {
+  /** As Docs: the owner of an instance is its one account, whatever the sub of the stack; her e-mail, when given, must be hers */
+  private ownerOf(instance: string, email: string | undefined): string | 'none' | 'refused' {
+    const onInstance = this.onInstance(instance)
+    if (onInstance.length === 0) return 'none'
+    if (onInstance.length > 1 || (email && email.toLowerCase() !== onInstance[0]![1].email.toLowerCase())) return 'refused'
+    return onInstance[0]![0]
+  }
+
+  private onInstance(instance: string) {
+    const host = (i: string | null) => (i ?? '').replace(/^https?:\/\//, '').replace(/\/$/, '').toLowerCase()
+    return [...this.people].filter(([, u]) => host(u.workplace_fqdn) === host(instance))
+  }
+
+  async copy(documentId: string, copy: Parameters<Docs['copy']>[1]) {
     this.calls.push(`copy:${documentId}`)
     // The author, when given, is the person who copies: her rights, and the copy is hers
-    const who = copy.authorEmail ? this.accountOf(copy.authorEmail, copy.authorInstance) : copy.sub
+    const who = copy.authorEmail ? this.accountOf(copy.authorEmail, copy.authorInstance) : copy.ownerInstance ? this.ownerOf(copy.ownerInstance, copy.ownerEmail) : copy.sub
     if (who === 'none') throw new DocsError(404, 'no_user', 'no_user', true)
     if (who === 'refused') throw new DocsError(403, 'forbidden', 'forbidden', true)
     const known = this.copies.get(copy.key)
