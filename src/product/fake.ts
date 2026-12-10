@@ -1,4 +1,4 @@
-import type { Docs, DriveGrant, DocumentInfo, EntryPoints, Gesture, GestureResult, Grant, Member, MembersReport, Person, Role } from './port.ts'
+import type { Docs, DriveGrant, DocumentInfo, EntryPoints, Gesture, GestureResult, Grant, Member, MembersReport, OnBehalf, Person, Role } from './port.ts'
 import { DocsError } from './port.ts'
 
 interface FakeAccess {
@@ -120,15 +120,17 @@ export class FakeDocs implements Docs {
     )
   }
 
-  async entryPoints(people: string[], within?: string) {
-    this.calls.push(`entryPoints:${people.join(',')}${within ? `@${within}` : ''}`)
+  async entryPoints(people: string[], within?: string, instances: string[] = []) {
+    this.calls.push(`entryPoints:${[...people, ...instances].join(',')}${within ? `@${within}` : ''}`)
+    if (people.length + instances.length === 0 || people.length + instances.length > 200) throw new DocsError(400, 'people or instances: 1 to 200', undefined, true)
     if (within && !this.docs.has(within)) throw new DocsError(404, 'No Document matches the given query.', undefined, true)
     const results: Record<string, EntryPoints> = {}
     // As the twake app answers: the document asked and the pages under it, not its whole tree
     const tree = within && this.docs.has(within) ? new Set(this.tree(within)) : null
-    for (const key of people) {
-      const sub = this.subOf(key)
-      if (!sub) continue
+    // As Docs: an instance names its one account, an instance unknown or with several is left out
+    const named = [...people.map((key) => [key, this.subOf(key)] as const), ...instances.map((key) => [key, this.ownerOf(key)] as const)]
+    for (const [key, sub] of named) {
+      if (!sub || sub === 'none' || sub === 'refused') continue
       const entries = []
       for (const doc of this.docs.values()) {
         const role = this.roleOf(doc.id, sub)
@@ -345,10 +347,14 @@ export class FakeDocs implements Docs {
   }
 
   private requireUser(sub: string) {
-    if (!this.people.has(sub)) throw new DocsError(403, 'Unknown user.')
+    if (!this.people.has(sub)) throw new DocsError(401, 'Unknown user.')
   }
 
-  async getDocument(sub: string, id: string) {
+  async getDocument(person: OnBehalf, id: string) {
+    // As Docs: the instance, when given, names the person, whatever the sub of the stack
+    const found = person.instance ? this.ownerOf(person.instance) : person.sub
+    if (found === 'none' || found === 'refused') throw new DocsError(401, 'Unknown user.')
+    const sub = found
     this.requireUser(sub)
     const doc = this.docs.get(id)
     if (!doc) throw new DocsError(404, 'not found')
@@ -362,8 +368,8 @@ export class FakeDocs implements Docs {
     const doc = this.docs.get(documentId)
     if (!doc) return 'gone'
     // The author, when given, is the person who acts: her rights count, not the sub of the owner of the instance
-    if (!g.authorEmail && g.ownerInstance && this.ownerOf(g.ownerInstance, g.ownerEmail) === 'none') throw new DocsError(404, 'no_user', 'no_user', true)
-    const acting = g.authorEmail ? this.accountOf(g.authorEmail, g.authorInstance) : g.ownerInstance ? this.ownerOf(g.ownerInstance, g.ownerEmail) : g.sub
+    if (!g.authorEmail && g.ownerInstance && this.ownerOf(g.ownerInstance) === 'none') throw new DocsError(404, 'no_user', 'no_user', true)
+    const acting = g.authorEmail ? this.accountOf(g.authorEmail, g.authorInstance) : g.ownerInstance ? this.ownerOf(g.ownerInstance) : g.sub
     if (acting === 'none' || acting === 'refused') return 'forbidden'
     if (!g.authorEmail && !g.ownerInstance && g.sub && !this.people.has(g.sub)) throw new DocsError(404, 'no_user', 'no_user', true)
     const kept = g.field === 'restore' ? 'trash' : g.field
@@ -423,12 +429,11 @@ export class FakeDocs implements Docs {
     return found.length === 1 ? found[0]![0] : 'refused'
   }
 
-  /** As Docs: the owner of an instance is its one account, whatever the sub of the stack; her e-mail, when given, must be hers */
-  private ownerOf(instance: string, email: string | undefined): string | 'none' | 'refused' {
+  /** As Docs: the owner of an instance is its one account, whatever the sub and the e-mail of the stack */
+  private ownerOf(instance: string): string | 'none' | 'refused' {
     const onInstance = this.onInstance(instance)
     if (onInstance.length === 0) return 'none'
-    if (onInstance.length > 1 || (email && email.toLowerCase() !== onInstance[0]![1].email.toLowerCase())) return 'refused'
-    return onInstance[0]![0]
+    return onInstance.length > 1 ? 'refused' : onInstance[0]![0]
   }
 
   private onInstance(instance: string) {
@@ -439,7 +444,7 @@ export class FakeDocs implements Docs {
   async copy(documentId: string, copy: Parameters<Docs['copy']>[1]) {
     this.calls.push(`copy:${documentId}`)
     // The author, when given, is the person who copies: her rights, and the copy is hers
-    const who = copy.authorEmail ? this.accountOf(copy.authorEmail, copy.authorInstance) : copy.ownerInstance ? this.ownerOf(copy.ownerInstance, copy.ownerEmail) : copy.sub
+    const who = copy.authorEmail ? this.accountOf(copy.authorEmail, copy.authorInstance) : copy.ownerInstance ? this.ownerOf(copy.ownerInstance) : copy.sub
     if (who === 'none') throw new DocsError(404, 'no_user', 'no_user', true)
     if (who === 'refused') throw new DocsError(403, 'forbidden', 'forbidden', true)
     const known = this.copies.get(copy.key)
@@ -449,7 +454,7 @@ export class FakeDocs implements Docs {
       return { id: known, created: false }
     }
     if (!this.docs.has(documentId)) return null
-    await this.getDocument(who, documentId)
+    await this.getDocument({ sub: who }, documentId)
     const id = `${documentId}-copy${this.next++}`
     this.addDoc(id, copy.title, { accesses: { [who]: 'owner' } })
     this.copies.set(copy.key, id)

@@ -1066,12 +1066,50 @@ describe('a gesture of the owner names her instance (dev, 10/12)', () => {
     expect(copy.mock.calls[0]![1]).not.toHaveProperty('ownerInstance')
   })
 
-  // Known: roleOf asks Docs with the oidc_id alone, Docs knows nobody by it and the copy goes to the trash
-  it.fails('a copy of the owner in her own files is made', async () => {
+  it('a copy of the owner in her own files is made', async () => {
     const t = setup()
     t.docs.addDoc('D', 'D', { accesses: { alice: 'owner' } })
     await t.emit(DRIVE.fileCopied, { id: 'c', instance: ALICE, name: 'D (copie).docs-note', metadata: { externalId: 'D', externalCopyOf: 'o' }, actor: owner, written_by: 'drive', updated_at: at(1) })
     expect([...t.docs.docs.keys()].filter((id) => id.startsWith('D-copy'))).toHaveLength(1)
+    expect(t.stack.sent).not.toContainEqual(expect.objectContaining({ op: 'trash' }))
+  })
+
+  // The e-mail of the settings of the instance may not be the one Docs has from the SSO: only the instance names her
+  it('a pointer the owner uploads by hand is brought in step, found by her instance whatever her e-mail', async () => {
+    const t = setup()
+    t.docs.addDoc('D', 'D', { accesses: { alice: 'owner' } })
+    const read = vi.spyOn(t.docs, 'entryPoints')
+    const renamed = { sub: owner.sub, email: 'alice.alias@example.org' }
+    await t.emit(DRIVE.fileCreated, { id: 'u', instance: ALICE, name: 'D.docs-note', metadata: { externalId: 'D' }, actor: renamed, written_by: 'drive', updated_at: at(1) })
+    expect(read).toHaveBeenCalledWith([], 'D', [ALICE])
+    expect(t.stack.sent).toContainEqual(expect.objectContaining({ op: 'ensure', instance: ALICE, externalId: 'D' }))
+  })
+
+  it('the client asks the entry points of an instance apart from the people', async () => {
+    const bodies: Record<string, unknown>[] = []
+    const docs = createDocsClient({ baseUrl: 'http://docs', token: 't', fetch: (async (_url: string, init: { body: string }) => (bodies.push(JSON.parse(init.body)), new Response('{"results":{}}', { status: 200 }))) as unknown as typeof globalThis.fetch })
+    await docs.entryPoints([], 'D', [ALICE])
+    await docs.entryPoints(['bob'])
+    expect(bodies).toEqual([{ instances: [ALICE], within: 'D' }, { people: ['bob'] }])
+  })
+
+  it('the client names the person by her instance as well as her sub', async () => {
+    const headers: Headers[] = []
+    // As fetch does: a header that is no Latin-1 throws
+    const docs = createDocsClient({ baseUrl: 'http://docs', token: 't', fetch: (async (_url: string, init: { headers: Record<string, string> }) => (headers.push(new Headers(init.headers)), new Response('{"id":"D","title":"D","user_role":"owner","deleted_at":null}', { status: 200 }))) as unknown as typeof globalThis.fetch })
+    await docs.getDocument({ sub: owner.sub, instance: ALICE }, 'D')
+    await docs.getDocument({ sub: owner.sub }, 'D')
+    expect(headers.map((h) => [h.get('X-User-Sub'), h.get('X-User-Instance')])).toEqual([[owner.sub, ALICE], [owner.sub, null]])
+  })
+
+  // The e-mail of the settings of the instance is the person's to write: in a header, "a@例え.jp" makes fetch throw
+  it('the e-mail of the owner never goes in a header', async () => {
+    const t = setup()
+    t.docs.addDoc('D', 'D', { accesses: { alice: 'owner' } })
+    const read = vi.spyOn(t.docs, 'getDocument')
+    await t.emit(DRIVE.fileCreated, { id: 'u', instance: ALICE, name: 'D.docs-note', metadata: { externalId: 'D' }, actor: { sub: owner.sub, email: 'a@例え.jp' }, written_by: 'drive', updated_at: at(1) })
+    expect(read).toHaveBeenCalledWith({ sub: owner.sub, instance: ALICE }, 'D')
+    expect(t.stack.sent).toContainEqual(expect.objectContaining({ op: 'ensure', instance: ALICE, externalId: 'D' }))
   })
 
   it('the client sends the instance and the e-mail of the owner with a gesture and a copy', async () => {

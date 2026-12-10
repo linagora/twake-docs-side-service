@@ -42,6 +42,8 @@ export interface Who {
   sub: string | null
   email?: string | null
   instance?: string | null
+  /** The owner of the instance, named by it alone: the sub of the stack is not the one of Docs */
+  owner?: boolean
 }
 
 /** A command before the service stamps it with the time it read what it brings. */
@@ -83,15 +85,16 @@ export const createPointers = (deps: {
     // Docs knows a person by sub or by e-mail: the members of a drive come by e-mail
     const byKey = new Map<string, Who>()
     for (const who of people) {
-      const key = who.sub || who.email?.toLowerCase()
+      const key = who.owner ? who.instance : who.sub || who.email?.toLowerCase()
       if (key && !byKey.has(key)) byKey.set(key, who)
     }
     for (const group of chunk([...byKey.entries()], options.batchSize)) {
-      const keys = group.map(([key]) => key)
+      const keys = group.filter(([, who]) => !who.owner).map(([key]) => key)
+      const owners = group.filter(([, who]) => who.owner).map(([key]) => key)
       /** Null when the document asked is gone: nothing to do under it, the pointers left go with the sync of the person or the night */
       const read = async () => {
         try {
-          return await docs.entryPoints(keys, within)
+          return await docs.entryPoints(keys, within, owners)
         } catch (err) {
           if (within && err instanceof DocsError && err.status === 404 && err.json) {
             logger.debug({ within }, 'the document is gone: nothing to bring in step under it')
