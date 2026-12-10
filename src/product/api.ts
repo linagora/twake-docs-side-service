@@ -1,4 +1,4 @@
-import type { DocSummary, Docs, DocumentInfo, EntryPoints, Grant, MembersReport, Person, RecomputeReport, Role } from './port.ts'
+import type { DocSummary, Docs, DocumentInfo, EntryPoints, Grant, MembersReport, OnBehalf, Person, RecomputeReport, Role } from './port.ts'
 import { DocsError } from './port.ts'
 import { segment } from '../infra/segment.ts'
 
@@ -28,12 +28,13 @@ export const createDocsClient = (options: {
   const doFetch = options.fetch ?? fetch
   const timeoutMs = options.timeoutMs ?? 30_000
 
-  const call = async <T>(method: string, path: string, body?: unknown, sub?: string): Promise<T> => {
+  const call = async <T>(method: string, path: string, body?: unknown, person?: OnBehalf): Promise<T> => {
     const headers: Record<string, string> = {
       Authorization: `Bearer ${options.token}`,
       Accept: 'application/json'
     }
-    if (sub) headers['X-User-Sub'] = sub
+    if (person?.sub) headers['X-User-Sub'] = person.sub
+    if (person?.instance) headers['X-User-Instance'] = person.instance
     if (body !== undefined) headers['Content-Type'] = 'application/json'
     const response = await doFetch(`${base}${path}`, {
       method,
@@ -74,8 +75,10 @@ export const createDocsClient = (options: {
   }
 
   return {
-    async entryPoints(subs, within) {
-      const body: { people: string[]; within?: string } = { people: subs }
+    async entryPoints(subs, within, instances = []) {
+      const body: { people?: string[]; instances?: string[]; within?: string } = {}
+      if (subs.length > 0) body.people = subs
+      if (instances.length > 0) body.instances = instances
       if (within) body.within = within
       const { results } = await call<{ results: Record<string, EntryPoints> }>('POST', admin('/entry-points/'), body)
       return results
@@ -150,8 +153,8 @@ export const createDocsClient = (options: {
       }
     },
 
-    async getDocument(sub, id): Promise<DocSummary> {
-      const d = await call<ApiDocument>('GET', api(`/documents/${segment(id)}/`), undefined, sub)
+    async getDocument(person, id): Promise<DocSummary> {
+      const d = await call<ApiDocument>('GET', api(`/documents/${segment(id)}/`), undefined, person)
       return { id: d.id, title: d.title ?? '', userRole: d.user_role, deleted: d.deleted_at !== null }
     },
 

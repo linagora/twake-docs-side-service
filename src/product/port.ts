@@ -95,6 +95,11 @@ export interface DocSummary {
   deleted: boolean
 }
 
+export interface OnBehalf {
+  sub: string
+  instance?: string
+}
+
 export interface Gesture {
   field: 'trash' | 'restore' | 'title' | 'move'
   asOf: string
@@ -125,7 +130,7 @@ export type GestureResult ='applied' | 'stale' | 'forbidden' | 'gone'
 
 export interface Docs {
   /** Admin: the entry points of up to 200 people named by sub or e-mail, keyed as asked, within the tree of a document if given */
-  entryPoints(people: string[], within?: string): Promise<Record<string, EntryPoints>>
+  entryPoints(people: string[], within?: string, instances?: string[]): Promise<Record<string, EntryPoints>>
   /** Admin: a document, its people and its grants */
   document(id: string): Promise<DocumentInfo>
   /** Admin: the grants, of one source if given */
@@ -150,8 +155,8 @@ export interface Docs {
   ensureUser(user: { sub: string; email: string; workplaceFqdn?: string; organizationId?: string }): Promise<{ id: string; created: boolean }>
   putUserSettings(settings: { email: string; language?: string | null; timezone?: string | null; updatedAt?: string }): Promise<{ applied: boolean }>
 
-  /** On behalf of a person */
-  getDocument(sub: string, id: string): Promise<DocSummary>
+  /** On behalf of a person: Docs finds her by her instance when given, as the sub of the stack may not be its own */
+  getDocument(person: OnBehalf, id: string): Promise<DocSummary>
 
   /**
    * Admin: a gesture made in Drive, done by Docs on behalf of a person and

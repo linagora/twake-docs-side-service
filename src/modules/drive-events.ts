@@ -2,7 +2,7 @@ import { z } from 'zod'
 import type { Logger } from 'pino'
 import { DRIVE } from '../events/topology.ts'
 import type { Handler } from '../events/router.ts'
-import type { Docs, DriveGrant, Gesture, GestureResult } from '../product/port.ts'
+import type { Docs, DriveGrant, Gesture, GestureResult, OnBehalf } from '../product/port.ts'
 import { DocsError } from '../product/port.ts'
 import { documentOf, parse } from './docs-events.ts'
 import { docsMembersOf, driveMemberList, hostOf } from './grants/grants.ts'
@@ -107,9 +107,12 @@ export const driveRoutes = (deps: {
     return { actor: undefined, author: undefined, nobody: true }
   }
 
-  const roleOf = async (sub: string, docId: string) => {
+  /** The owner of an instance as Docs finds her: by her instance, as the sub of the stack is not the one of Docs */
+  const ownerOn = (actor: NonNullable<FileData['actor']>, instance: string): OnBehalf => ({ sub: actor.sub, instance })
+
+  const roleOf = async (person: OnBehalf, docId: string) => {
     try {
-      return (await docs.getDocument(sub, docId)).userRole
+      return (await docs.getDocument(person, docId)).userRole
     } catch (err) {
       if (err instanceof DocsError) return null
       throw err
@@ -172,7 +175,7 @@ export const driveRoutes = (deps: {
       const email = f.author.email!.toLowerCase()
       const info = await documentOf(docs, externalId)
       if (info && [...info.owners, ...info.accessors].some((p) => p.email?.toLowerCase() === email)) return true
-    } else if (f.actor && (await roleOf(f.actor.sub, externalId)) !== null) return true
+    } else if (f.actor && (await roleOf(ownerOn(f.actor, f.actorInstance), externalId)) !== null) return true
     return driveHolds(externalId, viaDrive)
   }
 
@@ -279,7 +282,7 @@ export const driveRoutes = (deps: {
       }
       // Written by hand (an upload with the metadata): kept if its owner may read the document
       if (!f.actor) return
-      if (await roleOf(f.actor.sub, externalId)) await pointers.reconcile([{ sub: f.actor.sub, instance: f.instance }], externalId)
+      if (await roleOf(ownerOn(f.actor, f.instance), externalId)) await pointers.reconcile([{ sub: null, instance: f.instance, owner: true }], externalId)
       else logger.warn({ fileId: f.id, externalId }, 'a pointer to a document the person cannot read')
     },
     // A copy in Drive is a new document, owned by the one who copies (M5, M6)
