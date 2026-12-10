@@ -105,6 +105,9 @@ export interface Gesture {
   authorEmail?: string
   /** Her instance: with the e-mail it names one account, the e-mail alone does not (403 without it) */
   authorInstance?: string
+  /** A gesture of the owner of the instance: the sub of the stack is not the one of Docs, which finds her by her instance */
+  ownerInstance?: string
+  ownerEmail?: string
   /** Move: the sharing id of the drive left, and the drive arrived in */
   left?: string
   /** With the members of the drive entered, read at members_as_of, when the stack gives them */
@@ -158,5 +161,5 @@ export interface Docs {
    */
   applyGesture(documentId: string, gesture: Gesture): Promise<GestureResult>
   /** Admin: the copy of a document for a file copied in Drive, key `instance:fileId`: made once, found again by its key. Null when the document is gone */
-  copy(documentId: string, copy: { key: string; sub: string; title: string; authorEmail?: string; authorInstance?: string }): Promise<{ id: string; created: boolean } | null>
+  copy(documentId: string, copy: { key: string; sub: string; title: string } & Pick<Gesture, 'authorEmail' | 'authorInstance' | 'ownerInstance' | 'ownerEmail'>): Promise<{ id: string; created: boolean } | null>
 }
