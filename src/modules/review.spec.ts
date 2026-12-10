@@ -1005,3 +1005,46 @@ describe('the QA run of 30/11', () => {
     expect(t.docs.docs.get('B')!.title).toBe('Sans titre')
   })
 })
+
+// The sub of the stack is the oidc_id of the instance, which Docs does not know: it finds the owner by her instance
+describe('a gesture of the owner names her instance (dev, 10/12)', () => {
+  const owner = { sub: 'alice', email: 'alice@example.net' }
+
+  it('a move of the owner sends her instance and her e-mail', async () => {
+    const t = setup()
+    t.docs.addDoc('D', 'D', { accesses: { alice: 'owner' } })
+    const apply = vi.spyOn(t.docs, 'applyGesture')
+    await t.emit(DRIVE.fileMoved, { id: 'p', instance: ALICE, name: 'D.docs-note', metadata: { externalId: 'D', externalRole: 'owner' }, actor: owner, drive_id: 'team', drive_name: 'Team', written_by: 'drive', from: { id: 'p', instance: ALICE, dir_id: 'a' }, updated_at: at(1) })
+    expect(apply).toHaveBeenCalledWith('D', expect.objectContaining({ field: 'move', sub: owner.sub, ownerInstance: ALICE, ownerEmail: owner.email }))
+  })
+
+  it('a gesture of a member sends no owner', async () => {
+    const t = setup()
+    t.docs.addDoc('D', 'D', { accesses: { alice: 'owner', bob: 'owner' } })
+    const apply = vi.spyOn(t.docs, 'applyGesture')
+    await t.emit(DRIVE.fileTrashed, { id: 'p', instance: ALICE, name: 'D.docs-note', metadata: { externalId: 'D', externalRole: 'owner' }, actor: owner, author: { instance: BOB, email: 'bob@example.net' }, written_by: 'drive', updated_at: at(1) })
+    expect(apply).toHaveBeenCalledTimes(1)
+    expect(apply.mock.calls[0]![1]).not.toHaveProperty('ownerInstance')
+    expect(apply.mock.calls[0]![1]).not.toHaveProperty('ownerEmail')
+  })
+
+  it('a copy of the owner sends her instance and her e-mail, a copy of a member does not', async () => {
+    const t = setup()
+    t.docs.addDoc('D', 'D', { accesses: { alice: 'owner', bob: 'owner' } })
+    const copy = vi.spyOn(t.docs, 'copy')
+    await t.emit(DRIVE.fileCopied, { id: 'c', instance: ALICE, name: 'D (copie).docs-note', metadata: { externalId: 'D', externalCopyOf: 'o' }, actor: owner, written_by: 'drive', updated_at: at(1) })
+    expect(copy).toHaveBeenCalledWith('D', expect.objectContaining({ sub: owner.sub, ownerInstance: ALICE, ownerEmail: owner.email }))
+    copy.mockClear()
+    await t.emit(DRIVE.fileCopied, { id: 'c2', instance: ALICE, name: 'D (copie).docs-note', metadata: { externalId: 'D', externalCopyOf: 'o' }, actor: owner, author: { instance: BOB, email: 'bob@example.net' }, written_by: 'drive', updated_at: at(2) })
+    expect(copy).toHaveBeenCalledTimes(1)
+    expect(copy.mock.calls[0]![1]).not.toHaveProperty('ownerInstance')
+  })
+
+  it('the client sends the instance and the e-mail of the owner with a gesture and a copy', async () => {
+    const bodies: Record<string, unknown>[] = []
+    const docs = createDocsClient({ baseUrl: 'http://docs', token: 't', fetch: (async (_url: string, init: { body: string }) => (bodies.push(JSON.parse(init.body)), new Response('{"id":"c","created":true}', { status: 200 }))) as unknown as typeof globalThis.fetch })
+    await docs.applyGesture('D', { field: 'trash', asOf: at(1), sub: owner.sub, ownerInstance: ALICE, ownerEmail: owner.email })
+    await docs.copy('D', { key: 'k', sub: owner.sub, title: 'T', ownerInstance: ALICE, ownerEmail: owner.email })
+    expect(bodies.map((b) => [b['owner_instance'], b['owner_email']])).toEqual([[ALICE, owner.email], [ALICE, owner.email]])
+  })
+})

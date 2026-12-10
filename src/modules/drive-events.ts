@@ -81,8 +81,12 @@ export const driveRoutes = (deps: {
   /** A write of the service names nobody: the stack may name it as the writer of a gesture made just after one */
   const own = (f: FileData) => f.written_by === options.app && !f.by
 
-  /** The member who did the gesture, as Docs identifies her: her e-mail on her instance, never the e-mail alone */
-  const authorOf = (f: FileData) => (f.author ? { authorEmail: f.author.email, authorInstance: f.author.instance } : {})
+  /**
+   * Who did the gesture, as Docs identifies her: a member by her e-mail on her instance, never the e-mail alone; the
+   * owner by her instance too, as the sub of the stack is the oidc_id of the instance and not the sub of Docs
+   */
+  const authorOf = (f: FileData) =>
+    f.author ? { authorEmail: f.author.email, authorInstance: f.author.instance } : f.actor ? { ownerInstance: f.instance, ownerEmail: f.actor.email } : {}
   /**
    * The stack omits the e-mail of a member it has none for. Docs knows an author by her instance and her e-mail
    * together: without the e-mail nobody can tell who she is, and her gesture is refused as an unknown author's.
