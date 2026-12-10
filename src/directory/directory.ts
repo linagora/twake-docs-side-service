@@ -59,10 +59,10 @@ export const createDirectory = (options: {
   timeoutMs?: number
 }): Directory => {
   const doFetch = options.fetch ?? fetch
-  const get = async <T>(url: string, authorization: string): Promise<T | null> => {
+  const get = async <T>(url: string, authorization: string, timeoutMs = options.timeoutMs ?? 30_000): Promise<T | null> => {
     const response = await doFetch(url, {
       headers: { Authorization: authorization, Accept: 'application/json' },
-      signal: AbortSignal.timeout(options.timeoutMs ?? 30_000)
+      signal: AbortSignal.timeout(timeoutMs)
     })
     if (response.status === 404) return null
     if (!response.ok) throw new DirectoryError(response.status, `GET ${url}: ${response.status}`)
@@ -92,7 +92,8 @@ export const createDirectory = (options: {
     async groupExists(org, groupId) {
       const url = `${ldap}/v1/organizations/${segment(org)}/groups/${segment(groupId)}`
       try {
-        return (await get<unknown>(url, signHmac(url, options.ldapRestHmac))) !== null
+        // Docs gives up after 10 s
+        return (await get<unknown>(url, signHmac(url, options.ldapRestHmac), 8_000)) !== null
       } catch (err) {
         if (err instanceof DirectoryError && err.status === 410) return false
         throw err
