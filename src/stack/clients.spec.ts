@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createDirectory } from '../directory/directory.ts'
+import { createDirectory, DirectoryError } from '../directory/directory.ts'
 import { createDocsClient } from '../product/api.ts'
 import { createStack } from './commands.ts'
 
@@ -156,4 +156,13 @@ describe('the directory', () => {
     expect(authorizations).toEqual([`HMAC-SHA256 docs-side-service:1765000000000:${signature}`])
   })
 
+  it('says whether a group lies in the organization, and has no answer when ldap-rest has none', async () => {
+    const answering = (status: number) =>
+      createDirectory({ ldapRestUrl: 'http://ldap-rest/api', ldapRestHmac, fetch: async () => json({ id: 'rh' }, status) })
+    expect(await answering(200).groupExists('acme', 'rh')).toBe(true)
+    expect(await answering(404).groupExists('acme', 'rh')).toBe(false)
+    expect(await answering(410).groupExists('acme', 'rh')).toBe(false)
+    await expect(answering(401).groupExists('acme', 'rh')).rejects.toBeInstanceOf(DirectoryError)
+    await expect(answering(500).groupExists('acme', 'rh')).rejects.toBeInstanceOf(DirectoryError)
+  })
 })

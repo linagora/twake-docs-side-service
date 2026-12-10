@@ -63,7 +63,7 @@ const main = async () => {
   if (config.RESYNC_ONCE) {
     process.exit(await runOnce({ resync, connection: consumer, logger }))
   }
-  const health = createHealthServer({ ready: () => consumer.isReady(), live: () => true }, logger)
+  const health = createHealthServer({ ready: () => consumer.isReady(), live: () => true }, logger, { token: config.API_TOKEN, directory })
   await health.listen({ port: config.HEALTH_PORT, host: '::' })
   await consumer.start()
 

@@ -11,6 +11,7 @@ Required:
 - `DOCS_TOKEN`: one of the server-to-server tokens of Docs
 - `LDAP_REST_URL` (with its API prefix)
 - `LDAP_REST_HMAC_SERVICE_ID` and `LDAP_REST_HMAC_SECRET`: the requests to ldap-rest are signed with them, so ldap-rest lists `<service id>:<secret>:<label>` in its HMAC credentials
+- `API_TOKEN`: the bearer token Docs presents on `GET /v1/organizations/:org/groups/:group/exists`, served on `HEALTH_PORT`
 
 Optional, with their defaults in `src/config.ts`:
 

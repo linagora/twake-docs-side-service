@@ -12,6 +12,8 @@ export interface DirectoryMember {
 export interface Directory {
   /** Every member of an organization group, from ldap-rest */
   groupMembers(organizationId: string, groupId: string): Promise<DirectoryMember[]>
+  /** Whether the group lies in the organization: ldap-rest answers 404 for a group of another one, 410 for an organization deleted */
+  groupExists(organizationId: string, groupId: string): Promise<boolean>
   /** The instance of a person, from the workplace locator; null when unknown */
   locate(email: string): Promise<string | null>
 }
@@ -87,6 +89,15 @@ export const createDirectory = (options: {
       }
       throw new DirectoryError(502, `GET members of ${org}/${groupId}: more than ${MAX_PAGES} pages`)
     },
+    async groupExists(org, groupId) {
+      const url = `${ldap}/v1/organizations/${segment(org)}/groups/${segment(groupId)}`
+      try {
+        return (await get<unknown>(url, signHmac(url, options.ldapRestHmac))) !== null
+      } catch (err) {
+        if (err instanceof DirectoryError && err.status === 410) return false
+        throw err
+      }
+    },
     async locate(email) {
       if (!options.locatorUrl) return null
       const url = `${options.locatorUrl.replace(/\/$/, '')}/api/admin/locator/${segment(email)}`
@@ -105,6 +116,11 @@ export class FakeDirectory implements Directory {
   async groupMembers(org: string, groupId: string) {
     this.calls.push(`members:${org}/${groupId}`)
     return this.groups.get(`${org}/${groupId}`) ?? []
+  }
+
+  async groupExists(org: string, groupId: string) {
+    this.calls.push(`exists:${org}/${groupId}`)
+    return this.groups.has(`${org}/${groupId}`)
   }
 
   async locate(email: string) {
