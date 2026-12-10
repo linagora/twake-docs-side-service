@@ -1,3 +1,5 @@
+import { request } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import pino from 'pino'
 import { describe, expect, it } from 'vitest'
 import { createDirectory, type Directory, DirectoryError, FakeDirectory } from '../directory/directory.ts'
@@ -33,7 +35,7 @@ describe('whether a group lies in an organization, for Docs', () => {
     expect([long.statusCode, long.json()]).toEqual([200, { exists: false }])
   })
 
-  it('asks ldap-rest nothing for a dot segment, and has no answer when ldap-rest has none', async () => {
+  it('names no group by an empty or dot segment without asking ldap-rest, and has no answer when ldap-rest has none', async () => {
     const neverCalled = createDirectory({
       ldapRestUrl: 'http://ldap-rest/api',
       ldapRestHmac: { serviceId: 'docs-side-service', secret: 's' },
@@ -41,8 +43,26 @@ describe('whether a group lies in an organization, for Docs', () => {
         throw new Error('ldap-rest is not asked about a dot segment')
       }
     })
-    const dot = await ask(neverCalled, '/v1/organizations/acme/groups/%2E%2E/exists', 'Bearer docs-token')
-    expect(dot.statusCode).toBe(404)
+    // On a socket, not through inject, which normalizes the dot segments away
+    const server = createHealthServer(probes, logger, { token: 'docs-token', directory: neverCalled })
+    await server.listen({ port: 0, host: '127.0.0.1' })
+    try {
+      const { port } = server.server.address() as AddressInfo
+      for (const id of ['..', '.', '%2E%2E', '']) {
+        const raw = await new Promise<{ status?: number; body: string }>((resolve, reject) => {
+          const req = request({ host: '127.0.0.1', port, path: `/v1/organizations/acme/groups/${id}/exists`, headers: { authorization: 'Bearer docs-token' } }, (res) => {
+            let body = ''
+            res.on('data', (chunk) => (body += chunk))
+            res.on('end', () => resolve({ status: res.statusCode, body }))
+          })
+          req.on('error', reject)
+          req.end()
+        })
+        expect([id, raw.status, JSON.parse(raw.body)]).toEqual([id, 200, { exists: false }])
+      }
+    } finally {
+      await server.close()
+    }
     const down = new FakeDirectory()
     down.groupExists = async () => {
       throw new DirectoryError(500, 'down')
