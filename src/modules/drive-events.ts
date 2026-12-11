@@ -121,6 +121,8 @@ export const driveRoutes = (deps: {
 
   /** The id a file claims to point to goes into paths of Docs: only the shape of an id passes. */
   const pointerOf = (f: FileData): string | null => {
+    // The pointer of another app: its own service handles it. A stack of before names no type, only Docs had pointers.
+    if (f.mime !== undefined && f.mime !== options.mime) return null
     const id = meta(f, 'externalId')
     if (id && !SAFE_ID.test(id)) {
       logger.warn({ fileId: f.id }, 'a pointer whose externalId is not an id: ignored')

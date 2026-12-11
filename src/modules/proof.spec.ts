@@ -28,7 +28,7 @@ const setup = () => {
   const grants = createGrants({ docs, stack, directory, pointers, logger })
   const routes: Record<string, Handler> = { ...docsRoutes({ docs, pointers, grants, options, logger }), ...driveRoutes({ docs, pointers, options, logger }) }
   for (const who of ['alice', 'bob', 'owen']) docs.addUser(who, `${who}@example.net`)
-  const emit = (type: string, payload: object) => routes[type]!({ source: 't', id: 'e', type, payload: { updated_at: at(0), ...payload }, time: at(0) } as Incoming)
+  const emit = (type: string, payload: object) => routes[type]!({ source: 't', id: 'e', type, payload: { updated_at: at(0), ...(type.startsWith('com.twake.drive.file.') && { mime: options.mime }), ...payload }, time: at(0) } as Incoming)
   /** The stack tells the files it created for the service, each once */
   const told: { instance: string; fileId: string; proof?: string }[] = []
   const echoes = async () => {

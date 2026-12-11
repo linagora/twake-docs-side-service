@@ -38,7 +38,7 @@ const setup = (batchSize = 200) => {
   const emit = async (type: string, payload: unknown, actor?: string) => {
     const time = new Date().toISOString()
     // The stack dates a gesture; a story that cares about the order gives its own date
-    const data = type.startsWith('com.twake.drive.file.') ? { updated_at: time, by: (payload as { written_by?: string }).written_by === options.app ? undefined : 'author' in (payload as object) ? 'member' : 'owner', ...(payload as object) } : payload
+    const data = type.startsWith('com.twake.drive.file.') ? { updated_at: time, mime: options.mime, by: (payload as { written_by?: string }).written_by === options.app ? undefined : 'author' in (payload as object) ? 'member' : 'owner', ...(payload as object) } : payload
     const event: Incoming = { source: 'test', id: `e${n++}`, type, payload: data, actor, time }
     await routes[type]!(event)
     return time
