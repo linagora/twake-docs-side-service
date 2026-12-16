@@ -31,3 +31,10 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Decided by: Crash-- (CTO) for the HMAC and the single caller; agent (orchestrator) for the route, to be confirmed by Crash-- (CTO)
 - Why: ldap-rest checks HMAC signatures, and one service holding its key is one key to rotate.
 - Scope: the signature is computed with node:crypto, as ldap-rest-client 1.7.0 exports no signer. Docs still poses the group grant itself.
+
+## 2026-12-14, [Architecture] A command the stack refused is brought in step again
+
+- Decision: on `com.twake.drive.pointer.refused.v1` of its own app, mime and reason `stale`, the side service waits 10 s (the time a move of the person may take to reach Docs, delivered again until then), then brings the document in step again for the owner of the instance, from a new read of Docs. A refusal of the same document on the same instance is followed again only when Docs says something else than at the last relaunch, at most 3 times in 10 minutes. A document gone from Docs ends there.
+- Decided by: Crash-- (CTO)
+- Why: the stack refuses a remove read before a person placed the pointer, and nothing caught it up for a pointer in a drive.
+- Scope: the relaunches are remembered in memory, per replica.
