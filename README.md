@@ -6,7 +6,7 @@ Keeps the Drive pointers of the Docs documents in step with their accesses. It r
 
 Required:
 
-- `RABBITMQ_URL`
+- `RABBITMQ_URL`: the user of this URL is the sender the stack sees. Every command and every replayed message carries it as the AMQP `user-id`, and the stack applies a command only when that user is one of its `pointers.senders`
 - `DOCS_URL`: the Docs backend, reached directly
 - `DOCS_TOKEN`: one of the server-to-server tokens of Docs
 - `LDAP_REST_URL` (with its API prefix)
@@ -42,7 +42,7 @@ Optional, with their defaults in `src/config.ts`:
   RABBITMQ_URL=amqp://... node dist/replay-dlq.js
   ```
 
-  A pass reads the messages the dead letter queue holds when it starts, once each. Each is published on the queue of the service alone (default exchange, the queue name as routing key), with the exchange and routing key it first came in by, read in `x-death`, in the `x-replayed-from` header, and is removed from the dead letter queue. The other consumers of that exchange do not get it again. A message whose origin is unknown, whose body is not JSON, or that the broker does not take, stays in the queue. One that fails again goes back to the queue's tail and waits for the next pass.
+  A pass reads the messages the dead letter queue holds when it starts, once each. Each is published on the queue of the service alone (default exchange, the queue name as routing key), with the user of the connection as its `user-id` (not the one of the dead message), with the exchange and routing key it first came in by, read in `x-death`, in the `x-replayed-from` header, and is removed from the dead letter queue. The other consumers of that exchange do not get it again. A message whose origin is unknown, whose body is not JSON, or that the broker does not take, stays in the queue. One that fails again goes back to the queue's tail and waits for the next pass.
 - Handlers are idempotent, and the guards of Docs and of the stack refuse an older gesture, so a replay late changes nothing it should not.
 
 ## Checks

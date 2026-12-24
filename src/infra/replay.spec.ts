@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { originOf, replay, type DeadMessage } from './replay.ts'
+import { originOf, replay, replayOptions, type DeadMessage } from './replay.ts'
 
 const QUEUE = 'twake-docs-side-service'
 const dead = (headers: Record<string, unknown>, state: { acked: boolean; requeued: boolean }, messageId?: string, body = '{}'): DeadMessage => ({
@@ -68,5 +68,10 @@ describe('replaying the dead letter queue', () => {
     )
     expect(publications).toBe(2)
     expect(report.replayed).toBe(2)
+  })
+
+  it('publishes with the user of its own connection, not the one of the dead message', () => {
+    const options = replayOptions('docs-side-service', { messageId: 'm1', replayedFrom: 'activity/a.v1', userId: 'someone-else' } as Parameters<typeof replayOptions>[1])
+    expect(options).toMatchObject({ userId: 'docs-side-service', messageId: 'm1', headers: { 'x-replayed-from': 'activity/a.v1' } })
   })
 })

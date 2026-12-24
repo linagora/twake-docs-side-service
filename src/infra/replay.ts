@@ -1,3 +1,5 @@
+import { REPLAYED_FROM } from '../events/envelope.ts'
+
 /** Puts the messages of the dead letter queue back on the queue of the service, once each. */
 
 export interface DeadMessage {
@@ -23,6 +25,18 @@ export interface Target {
    */
   publish(body: Buffer, properties: { messageId?: string; contentType?: string; replayedFrom: string }): Promise<void>
 }
+
+/**
+ * The publish options of a replayed message. The user-id is the one of this connection, which the broker checks and
+ * the stack reads as the sender: the one of the dead message is not copied.
+ */
+export const replayOptions = (userId: string, { replayedFrom, ...properties }: Parameters<Target['publish']>[1]) => ({
+  persistent: true,
+  mandatory: true,
+  headers: { [REPLAYED_FROM]: replayedFrom },
+  ...properties,
+  userId
+})
 
 interface Death {
   queue?: string

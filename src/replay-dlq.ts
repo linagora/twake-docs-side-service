@@ -1,7 +1,7 @@
 import amqp from 'amqplib'
-import { REPLAYED_FROM } from './events/envelope.ts'
 import { QUEUE } from './events/topology.ts'
-import { replay } from './infra/replay.ts'
+import { connectionUser } from './infra/amqp-user.ts'
+import { replay, replayOptions } from './infra/replay.ts'
 
 /** `node dist/replay-dlq.js`: the messages of the dead letter queue go back to the queue of the service, once each. */
 const url = process.env['RABBITMQ_URL']
@@ -10,6 +10,7 @@ if (!url) {
   process.exit(2)
 }
 
+const userId = connectionUser(url)
 const connection = await amqp.connect(url)
 const channel = await connection.createConfirmChannel()
 const deadQueue = `${QUEUE}.dlq`
@@ -33,9 +34,9 @@ const report = await replay(
   },
   {
     // The default exchange, the queue named as the routing key: no other consumer of the exchange it first came in by gets it again
-    publish: (body, { replayedFrom, ...properties }) =>
+    publish: (body, properties) =>
       new Promise<void>((resolve, reject) => {
-        channel.publish('', QUEUE, body, { persistent: true, mandatory: true, headers: { [REPLAYED_FROM]: replayedFrom }, ...properties }, (err) => (err ? reject(err) : resolve()))
+        channel.publish('', QUEUE, body, replayOptions(userId, properties), (err) => (err ? reject(err) : resolve()))
       })
   },
   deadQueue,
