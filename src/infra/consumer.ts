@@ -4,6 +4,7 @@ import type { Config } from '../config.ts'
 import type { Router } from '../events/router.ts'
 import { bindings, DEAD_LETTER_EXCHANGE, DELIVERY_LIMIT, QUEUE } from '../events/topology.ts'
 import type { Publisher } from '../stack/commands.ts'
+import { connectionUser } from './amqp-user.ts'
 
 export interface Consumer extends Publisher {
   /** Connect to publish only, without consuming the queue */
@@ -23,6 +24,7 @@ export const createConsumer = (config: Config, router: Router, logger: Logger): 
     logger
   })
   let subscribed = false
+  const userId = connectionUser(config.RABBITMQ_URL)
   return {
     connect: () => client.init(),
     async start() {
@@ -53,7 +55,8 @@ export const createConsumer = (config: Config, router: Router, logger: Logger): 
       await client.close()
     },
     isReady: () => subscribed && client.isConnected(),
-    // Mandatory: a command that no queue takes (the stack does not bind drive.pointer.batch yet) is an error, not a silent loss
-    publish: (exchange, routingKey, message) => client.publish(exchange, routingKey, message, { mandatory: true })
+    // Mandatory: a command that no queue takes (the stack does not bind drive.pointer.batch yet) is an error, not a silent loss.
+    // The user-id, which the broker checks, is how the stack knows the sender of a command: without it, it refuses the command.
+    publish: (exchange, routingKey, message) => client.publish(exchange, routingKey, message, { mandatory: true, userId })
   }
 }
