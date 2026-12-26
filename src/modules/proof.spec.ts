@@ -264,6 +264,31 @@ describe('who makes a gesture', () => {
     expect(t.stack.names(OWEN)).toEqual([])
   })
 
+  it('leaves the pointer in the folder a person of the document moved it to, in her personal space', async () => {
+    t.docs.docs.get('M')!.accesses.set('bob', { role: 'reader', managed: false })
+    t.stack.put(BOB, { externalId: 'M', name: 'M.docs-note', fileId: 'p', dirId: 'origin' })
+    await t.emit(DRIVE.fileMoved, { ...base, instance: BOB, drive_id: '', dir_id: 'origin', by: 'owner', actor: { sub: 'bob' }, from: { id: 'p0', instance: OWEN, dir_id: 'o-root', drive_id: 'o' } })
+    expect(t.stack.sent.filter((c) => c.op === 'remove' || c.op === 'trash')).toEqual([])
+    expect(t.stack.files.get(BOB)?.get('p')).toMatchObject({ dirId: 'origin', role: 'reader' })
+  })
+
+  it('gives the pointer she moved her role, though she has another one of the document', async () => {
+    t.docs.docs.get('M')!.accesses.set('bob', { role: 'reader', managed: false })
+    t.stack.put(BOB, { externalId: 'M', name: 'M.docs-note', fileId: 'q', role: 'reader' })
+    t.stack.put(BOB, { externalId: 'M', name: 'M.docs-note', fileId: 'p', dirId: 'origin', role: 'owner' })
+    await t.emit(DRIVE.fileMoved, { ...base, instance: BOB, drive_id: '', dir_id: 'origin', by: 'owner', actor: { sub: 'bob' }, from: { id: 'p0', instance: OWEN, dir_id: 'o-root', drive_id: 'o' } })
+    expect(t.stack.files.get(BOB)?.get('p')).toMatchObject({ dirId: 'origin', role: 'reader' })
+  })
+
+  it('removes the pointer of a person Docs ties to another instance, as before', async () => {
+    t.docs.addUser('bob', 'bob@example.net', OWEN)
+    t.docs.docs.get('M')!.accesses.set('bob', { role: 'reader', managed: false })
+    t.stack.put(BOB, { externalId: 'M', name: 'M.docs-note', fileId: 'p', dirId: 'origin', role: 'owner' })
+    await t.emit(DRIVE.fileMoved, { ...base, instance: BOB, drive_id: '', dir_id: 'origin', by: 'member', author: { instance: `https://${BOB}`, email: 'bob@example.net' }, from: { id: 'p0', instance: OWEN, dir_id: 'o-root', drive_id: 'o' } })
+    expect(t.stack.sent).toContainEqual(expect.objectContaining({ op: 'remove', instance: BOB, fileId: 'p' }))
+    expect(t.stack.files.get(BOB)?.get('p')).toBeUndefined()
+  })
+
   it('goes to the trash when nobody of the document is on the instance of arrival', async () => {
     t.stack.put(BOB, { externalId: 'M', name: 'M.docs-note', fileId: 'p' })
     await t.emit(DRIVE.fileMoved, { ...base, instance: BOB, drive_id: '', by: 'member', author: { instance: `https://${BOB}`, email: 'bob@example.net' }, from: { id: 'p0', instance: OWEN, dir_id: 'o-root', drive_id: 'o' } })

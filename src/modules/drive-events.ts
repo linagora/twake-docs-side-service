@@ -164,6 +164,22 @@ export const driveRoutes = (deps: {
     return here.map((p) => ({ sub: p.sub, email: p.email, instance: f.instance }))
   }
 
+  /** The role of a person on the document, when Docs ties her to the instance the file is on (or to none). */
+  const roleHere = async (f: FileData, externalId: string, who: Who) => {
+    const key = who.sub || who.email?.toLowerCase()
+    if (!key) return null
+    let results
+    try {
+      results = await docs.entryPoints([key], externalId)
+    } catch (err) {
+      if (err instanceof DocsError && err.status === 404) return null
+      throw err
+    }
+    const result = Object.hasOwn(results, key) ? results[key] : undefined
+    if (!result || (result.workplace_fqdn && hostOf(result.workplace_fqdn).toLowerCase() !== hostOf(f.instance).toLowerCase())) return null
+    return result.entry_points.find((ep) => ep.id === externalId && !ep.in_drive && !ep.deleted)?.role ?? null
+  }
+
   /**
    * A pointer written by a person is not proof that she may read the document it names. A copy of it is made, and
    * the drive gets a grant on the copy, only when the person who did the gesture reads the document, or the drive of
@@ -367,9 +383,12 @@ export const driveRoutes = (deps: {
         // Only a drive that holds the document gets its pointer back
         if (left && !(await driveHolds(externalId, left))) {
           logger.warn({ fileId: f.id, externalId, left }, 'move refused from a drive that does not hold the document: the pointer does not go back')
-          // The people of the document there keep the pointer Docs gives them; for nobody, it goes to the trash
+          // The person of the document there, as Docs knows her on this instance, keeps the pointer in the folder she
+          // chose, with her role; anyone else keeps the pointer Docs gives them, and for nobody it goes to the trash
           const here = arrived ? [] : await peopleHere(f, externalId)
-          await pointers.send([{ op: here.length > 0 ? 'remove' : 'trash', instance: f.instance, externalId, fileId: f.id }])
+          const role = here.length === 1 ? await roleHere(f, externalId, here[0]!) : null
+          if (role) await pointers.send([{ op: 'ensure', instance: f.instance, externalId, fileId: f.id, name, role }])
+          else await pointers.send([{ op: here.length > 0 ? 'remove' : 'trash', instance: f.instance, externalId, fileId: f.id }])
           if (here.length > 0) await pointers.reconcile(here, externalId)
           return
         }
