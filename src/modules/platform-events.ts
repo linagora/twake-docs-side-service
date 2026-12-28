@@ -99,21 +99,22 @@ export const platformRoutes = (deps: {
     if (!m.drive || !m.owner) return
     const source = { kind: 'shared_drive', id: m.sharing_id }
     const at = timeOf(undefined, event)
-    if (!m.email) {
-      logger.warn({ sharingId: m.sharing_id }, 'a drive member without e-mail: skipped')
+    if (!m.member && !m.email) {
+      logger.warn({ sharingId: m.sharing_id }, 'a drive member without instance nor e-mail: skipped')
       return
     }
     if (!m.member) {
       // A person invited by e-mail who has not accepted has no instance yet: only she goes. The stack revokes a
       // drive member by member, so an event without an instance never means the whole drive.
-      await changeMembers(source, { add: [], remove: [{ email: m.email.toLowerCase() }] }, at)
+      await changeMembers(source, { add: [], remove: [{ email: m.email!.toLowerCase() }] }, at)
       return
     }
-    const member: Member = { email: m.email.toLowerCase(), workplace_fqdn: hostOf(m.member), read_only: m.read_only ?? false }
+    // The instance names a member first: the e-mail is the one of the invitation, when there was one
+    const member = { ...(m.email ? { email: m.email.toLowerCase() } : {}), workplace_fqdn: hostOf(m.member), read_only: m.read_only ?? false }
     const gone = removed || m.status !== 'ready'
     const change = gone ? { add: [], remove: [member] } : { add: [member], remove: [] }
     // The member themself: a personal pointer goes once the drive shows the document (S2, S4)
-    await changeMembers(source, change, at, [{ sub: null, email: member.email, instance: member.workplace_fqdn }])
+    await changeMembers(source, change, at, [{ sub: null, email: member.email ?? null, instance: member.workplace_fqdn }])
   }
 
   return {

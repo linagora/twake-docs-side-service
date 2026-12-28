@@ -230,6 +230,43 @@ describe('stories, without a database', () => {
     expect(t.stack.sent.slice(sent)).toEqual([])
   })
 
+  // A member invited by their Twake address alone is followed by their instance
+  describe('a drive member without e-mail', () => {
+    const invited = { sharing_id: 'team', owner: true, drive: true, member: `https://${BOB}`, read_only: false, status: 'ready' }
+    beforeEach(() => {
+      t.docs.addDoc('S', 'S', { accesses: { alice: 'owner' } })
+      t.docs.addGrant('S', { source_kind: 'shared_drive', source_id: 'team', owner_instance: ACME, role: 'editor' })
+    })
+
+    it('gets the access when added, and loses it when removed', async () => {
+      await t.emit(DRIVE.memberAdded, invited)
+      expect(t.docs.roleOf('S', 'bob')).toBe('editor')
+
+      await t.emit(DRIVE.memberRemoved, { ...invited, status: 'revoked' })
+      expect(t.docs.roleOf('S', 'bob')).toBeNull()
+    })
+
+    it('is part of the full list of the drive, and their pointer follows', async () => {
+      const member = { member: `https://${BOB}`, read_only: false, status: 'ready' }
+      const state = { sharing_id: 'team', instance: ACME, name: 'Team', file_ids: [], members: [member] }
+
+      await t.emit(DRIVE.driveState, { ...state, at: at(1) })
+      expect(t.docs.roleOf('S', 'bob')).toBe('editor')
+      // A pointer left from before the drive showed them the document: a state that reports the document takes it,
+      // found by the instance, even when the change is another member's
+      t.stack.put(BOB, { externalId: 'S', name: 'S.docs-note' })
+      const calls = t.docs.calls.length
+      await t.emit(DRIVE.driveState, { ...state, at: at(2), members: [member, { ...member, member: `https://${ERIN}` }] })
+      expect(t.stack.names(BOB)).toEqual([])
+      // Erin, reported by Docs under her account, is not read a second time by her instance
+      const reads = t.docs.calls.slice(calls).filter((c) => c.startsWith('entryPoints:'))
+      expect(reads).toEqual(['entryPoints:erin,bob.example.net@S', 'entryPoints:erin,bob.example.net@S'])
+
+      await t.emit(DRIVE.driveState, { ...state, at: at(3), members: [] })
+      expect(t.docs.roleOf('S', 'bob')).toBeNull()
+    })
+  })
+
   it('the first grant of a drive asks the stack for its members, and the answer gives them their access', async () => {
     t.docs.addDoc('S', 'S', { accesses: { alice: 'owner' } })
     t.stack.addDrive(ACME, {

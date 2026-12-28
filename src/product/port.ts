@@ -65,8 +65,9 @@ export interface DocumentInfo {
   grants: Grant[]
 }
 
+/** A person of a group or a drive: a member of a drive may be named by their instance alone */
 export interface Member {
-  email: string
+  email?: string
   sub?: string | null
   workplace_fqdn?: string | null
   read_only?: boolean
