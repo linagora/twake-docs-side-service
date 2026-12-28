@@ -375,7 +375,9 @@ export const driveRoutes = (deps: {
         }
         logger.info({ externalId, instance: f.instance }, 'move refused: the pointer goes back')
         const back = { op: 'ensure' as const, instance: from.instance, externalId, name, role, dirId: from.dir_id }
-        if (from.instance === f.instance) await pointers.send([{ ...back, fileId: f.id }])
+        // The folder the refused move went to: the stack leaves a pointer moved on since.
+        // Without a folder to go back to, it is a title ensure: the stack refuses the folder of the refused move on it
+        if (from.instance === f.instance) await pointers.send([{ ...back, fileId: f.id, refusedDirId: from.dir_id ? f.dir_id : undefined }])
         // The stack keeps a remove only with a move back into a folder: without one, the remove would go alone
         else if (!from.dir_id) logger.warn({ fileId: f.id, externalId }, 'move refused to another instance from no known folder: the pointer stays where it arrived')
         else await pointers.send([{ op: 'remove', instance: f.instance, externalId, fileId: f.id }, back])

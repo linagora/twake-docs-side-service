@@ -149,6 +149,8 @@ export class FakeStack implements Stack {
     this.batches++
     for (const it of items) {
       this.sent.push(it)
+      if (it.op !== 'sync' && !!it.refusedDirId !== (it.op === 'ensure' && !!it.fileId && !!it.dirId))
+        throw new Error('refusedDirId goes on an ensure with a fileId and a dirId, and on no other')
       if (it.op === 'sync') this.applySync(it)
       else this.apply(it)
     }

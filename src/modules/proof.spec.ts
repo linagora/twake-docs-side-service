@@ -174,7 +174,7 @@ describe('who makes a gesture', () => {
     await t.emit(DRIVE.fileUpdated, { ...base, by })
     await t.emit(DRIVE.fileTrashed, { ...base, by })
     await t.emit(DRIVE.fileRestored, { ...base, by })
-    await t.emit(DRIVE.fileMoved, { ...base, by, drive_id: 'x', drive_name: 'X', from: { id: 'p', instance: ALICE, dir_id: 'd', drive_id: '' } })
+    await t.emit(DRIVE.fileMoved, { ...base, by, dir_id: 'x-root', drive_id: 'x', drive_name: 'X', from: { id: 'p', instance: ALICE, dir_id: 'd', drive_id: '' } })
     await t.emit(DRIVE.fileCopied, { ...base, id: 'c', by, metadata: { externalId: 'M', externalCopyOf: 'p' }, drive_id: 'x' })
     expect([title(), t.docs.docs.get('M')!.deleted, t.docs.docs.size, t.docs.grantsById.size]).toEqual(['M', false, 1, 0])
     expect(t.docs.calls.filter((c) => /^(gesture|copy|driveGrant)/.test(c))).toEqual([])
@@ -182,7 +182,8 @@ describe('who makes a gesture', () => {
     expect(t.stack.sent).toEqual([
       expect.objectContaining({ op: 'ensure', name: 'M.docs-note', fileId: 'p' }),
       expect.objectContaining({ op: 'restore', fileId: 'p' }),
-      expect.objectContaining({ op: 'ensure', dirId: 'd', fileId: 'p' }),
+      // It names the folder the refused move went to: moved on since, the stack leaves it
+      expect.objectContaining({ op: 'ensure', dirId: 'd', refusedDirId: 'x-root', fileId: 'p' }),
       expect.objectContaining({ op: 'trash', fileId: 'c' })
     ])
   })
@@ -190,6 +191,12 @@ describe('who makes a gesture', () => {
   it('a refused move to another instance from no known folder sends no remove: the pointer stays where it arrived', async () => {
     await t.emit(DRIVE.fileMoved, { ...base, id: 'p2', instance: BOB, by: 'link', dir_id: 'x-root', drive_id: 'x', from: { id: 'p', instance: ALICE, drive_id: '' } })
     expect(t.stack.sent).toEqual([])
+  })
+
+  it('a refused move from no known folder names no folder of the refused move', async () => {
+    await t.emit(DRIVE.fileMoved, { ...base, by: 'link', dir_id: 'x-root', drive_id: 'x', from: { id: 'p', instance: ALICE, drive_id: '' } })
+    expect(t.stack.sent).toHaveLength(1)
+    expect(t.stack.sent[0]).not.toHaveProperty('refusedDirId', expect.anything())
   })
 
   it('a member is judged as the author, never as the owner; a member without an author is nobody', async () => {
