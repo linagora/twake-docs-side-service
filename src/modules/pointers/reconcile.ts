@@ -3,7 +3,7 @@ import type { Logger } from 'pino'
 import type { Directory } from '../../directory/directory.ts'
 import type { Docs, EntryPoints } from '../../product/port.ts'
 import { DocsError } from '../../product/port.ts'
-import { chunk } from '../../stack/commands.ts'
+import { chunk, pairedWithRemove } from '../../stack/commands.ts'
 import type { PointerItem, Stack, StackItem, SyncItem, WantedPointer } from '../../stack/port.ts'
 
 export interface PointerOptions {
@@ -73,11 +73,15 @@ export const createPointers = (deps: {
   const send = async (items: Command[], asOf = new Date().toISOString()) => {
     // Every command goes through here: an instance that is no host never reaches the stack
     const kept: Command[] = []
-    for (const it of items) {
+    let previousKept = false
+    items.forEach((it, i) => {
       const instance = asHost(it.instance)
       if (instance) kept.push({ ...it, instance })
       else logger.warn({ instance: it.instance }, 'a command for an instance that is no host: dropped')
-    }
+      // A remove sent without its move back takes the pointer out of both instances
+      if (!instance && previousKept && pairedWithRemove(it, items[i - 1])) kept.pop()
+      previousKept = !!instance
+    })
     if (kept.length > 0) await stack.send(kept.map((it) => ({ ...it, asOf }) as StackItem))
   }
 

@@ -1,5 +1,5 @@
 import pino from 'pino'
-import { loadConfig } from './config.ts'
+import { batchSizeOf, loadConfig } from './config.ts'
 import { createDirectory } from './directory/directory.ts'
 import { createRouter } from './events/router.ts'
 import { createConsumer } from './infra/consumer.ts'
@@ -18,6 +18,8 @@ import { createStack } from './stack/commands.ts'
 const main = async () => {
   const config = loadConfig()
   const logger = pino({ level: config.LOG_LEVEL })
+  const batchSize = batchSizeOf(config)
+  if (batchSize < config.BATCH_SIZE) logger.warn({ configured: config.BATCH_SIZE, used: batchSize }, 'BATCH_SIZE is capped')
   const docs = createDocsClient({ baseUrl: config.DOCS_URL, token: config.DOCS_TOKEN })
   const directory = createDirectory({
     ldapRestUrl: config.LDAP_REST_URL,
@@ -30,7 +32,7 @@ const main = async () => {
     mime: config.POINTER_MIME,
     folder: config.POINTER_FOLDER,
     app: config.APP_SLUG,
-    batchSize: config.BATCH_SIZE
+    batchSize
   }
 
   // The consumer is also the publisher of the commands, and the routes need

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createDirectory, DirectoryError } from '../directory/directory.ts'
 import { createDocsClient } from '../product/api.ts'
 import { createStack } from './commands.ts'
+import type { StackItem } from './port.ts'
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
 
@@ -26,6 +27,28 @@ describe('the stack client', () => {
     published.length = 0
     await stack.describe('acme.example.net:4660', 'team')
     expect(published).toEqual([{ exchange: 'drive', routingKey: 'drive.sharing.describe', message: { instance: 'acme.example.net:4660', sharing_id: 'team' } }])
+  })
+
+  it('never puts a refused move back in another batch than the remove it comes with', async () => {
+    const asOf = '2026-12-28T10:00:00Z'
+    const remove = { op: 'remove' as const, instance: 'b', externalId: 'd', fileId: 'f', asOf }
+    const back = { op: 'ensure' as const, instance: 'a', externalId: 'd', name: 'D', role: 'owner' as const, dirId: 'x', asOf }
+    const other = (externalId: string) => ({ op: 'trash' as const, instance: 'c', externalId, fileId: externalId, asOf })
+    const sent = async (batchSize: number, items: StackItem[]) => {
+      const published: StackItem[][] = []
+      const stack = createStack({
+        publisher: { publish: async (_exchange, _routingKey, message) => void published.push(message['items'] as StackItem[]) },
+        app: 'docs-side-service',
+        mime: 'application/vnd.twake.docs',
+        folder: 'Docs',
+        batchSize
+      })
+      await stack.send(items)
+      return published
+    }
+    expect(await sent(1, [remove, back])).toEqual([[remove, back]])
+    // The size cut falls between the remove and its move back
+    expect(await sent(2, [other('o1'), remove, back, other('o2')])).toEqual([[other('o1'), remove, back], [other('o2')]])
   })
 })
 

@@ -187,6 +187,11 @@ describe('who makes a gesture', () => {
     ])
   })
 
+  it('a refused move to another instance from no known folder sends no remove: the pointer stays where it arrived', async () => {
+    await t.emit(DRIVE.fileMoved, { ...base, id: 'p2', instance: BOB, by: 'link', dir_id: 'x-root', drive_id: 'x', from: { id: 'p', instance: ALICE, drive_id: '' } })
+    expect(t.stack.sent).toEqual([])
+  })
+
   it('a member is judged as the author, never as the owner; a member without an author is nobody', async () => {
     t.docs.docs.get('M')!.accesses.set('bob', { role: 'reader', managed: false })
     await t.emit(DRIVE.fileTrashed, { ...base, by: 'member', author: { instance: `https://${BOB}`, email: 'bob@example.net' } })
