@@ -33,10 +33,16 @@ type StateMember = z.infer<typeof stateMember>
 export const driveMemberList = z.array(z.union([stateMember, notYetMember])).transform((all) => all.filter((m): m is StateMember => !!m.member))
 
 /** The members of a drive Docs gives the documents of the drive to: the owner too, she sees them there */
-export const docsMembersOf = (members: StateMember[]): Member[] =>
-  members
-    .filter((m) => (m.status === 'ready' || m.status === 'owner') && m.email)
-    .map((m) => ({ email: m.email!.toLowerCase(), workplace_fqdn: hostOf(m.member), read_only: m.read_only ?? false }))
+export const docsMembersOf = (members: StateMember[]): Member[] => {
+  const byEmail = new Map<string, Member>()
+  for (const m of members) {
+    if ((m.status !== 'ready' && m.status !== 'owner') || !m.email) continue
+    const member = { email: m.email.toLowerCase(), workplace_fqdn: hostOf(m.member), read_only: m.read_only ?? false }
+    // Docs keeps one member per e-mail in a grant: two entries of one person keep the write, whatever their order
+    if (!byEmail.has(member.email) || !member.read_only) byEmail.set(member.email, member)
+  }
+  return [...byEmail.values()]
+}
 
 /** A shared drive as its owner holds it: the data of a sharing.drive.state event. */
 export interface DriveState {

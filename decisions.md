@@ -59,3 +59,10 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Decided by: an agent session (Claude Code), 2026-12-29, to be confirmed by Crash-- (CTO)
 - Why: handling one event at a time would slow every other event, and the access alone cannot tell that a creation follows.
 - Scope: Docs and the side service deploy in any order, after linagora/cozy-stack#5752: a stack without it refuses the command of a creation. The mark does something once both have it. A full sync handled before the creation still writes first, which the repair of the stack covers.
+
+## 2026-12-29, [Architecture] Two entries of one person in a drive keep the stronger right
+
+- Decision: in the full list of the members of a drive (`sharing.drive.state`, a move into a drive), two ready entries with the same e-mail give one member, who can write if one of them can. An entry that is not ready gives no right.
+- Decided by: an agent session (Claude Code), 2026-12-29, to be confirmed by Crash-- (CTO)
+- Why: Docs keeps one member per e-mail in a grant, so the list sent with two entries for one person left the right to their order.
+- Scope: the members events (`member.added`, `member.updated`, `member.removed`) apply entry by entry; the stack publishes the right that holds for all the entries of one person, same instance or same e-mail, and a removal under each of her e-mails (linagora/cozy-stack#5768), and the full list brings them back in step.
