@@ -2,6 +2,11 @@ import { z } from 'zod'
 
 const positiveInt = z.coerce.number().int().positive()
 
+/** Under the stack's 200 commands: a remove and its move back may add one to a batch */
+export const MAX_BATCH_SIZE = 199
+/** The batch size used: 200, accepted before, goes down to MAX_BATCH_SIZE */
+export const batchSizeOf = (config: { BATCH_SIZE: number }) => Math.min(config.BATCH_SIZE, MAX_BATCH_SIZE)
+
 const schema = z.object({
   RABBITMQ_URL: z.string().min(1),
   RABBITMQ_PREFETCH: positiveInt.default(4),
@@ -22,8 +27,8 @@ const schema = z.object({
   LOCATOR_URL: z.string().url().optional(),
   LOCATOR_TOKEN: z.string().optional(),
 
-  /** People per call to Docs, commands per message to the stack */
-  BATCH_SIZE: positiveInt.max(200).default(200),
+  /** People per call to Docs, commands per message to the stack: used up to MAX_BATCH_SIZE */
+  BATCH_SIZE: positiveInt.max(200).default(MAX_BATCH_SIZE),
 
   /** Slug written in the cozyMetadata of the pointers: our own writes */
   APP_SLUG: z.string().min(1).default('docs-side-service'),

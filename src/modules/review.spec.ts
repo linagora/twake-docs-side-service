@@ -750,6 +750,15 @@ describe('the instance of a person in a command (fuzz of 30/11, 06)', () => {
       expect(instances.filter((i) => i !== ALICE), odd).toEqual([])
     }
   })
+
+  it('a remove is not sent when its move back to another instance goes to no host: the pointer stays where it arrived', async () => {
+    const t = setup()
+    await t.pointers.send([
+      { op: 'remove', instance: BOB, externalId: 'D', fileId: 'p2' },
+      { op: 'ensure', instance: 'https://alice.example.net', externalId: 'D', name: 'Plan.docs-note', role: 'owner', dirId: 'd' }
+    ])
+    expect(t.stack.sent).toEqual([])
+  })
 })
 
 describe('the pages of ldap-rest (fuzz of 30/11, 12)', () => {

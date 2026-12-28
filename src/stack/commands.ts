@@ -17,14 +17,19 @@ export const chunk = <T>(items: T[], size: number): T[][] => {
 /** The most `wanted` entries of the sync items one message carries */
 export const MAX_WANTED = 5000
 
-/** Batches of at most `size` items, and at most MAX_WANTED wanted entries (a lone item goes through whole). */
+/** The move back to another instance, right after the remove of the same document: the stack takes the remove only with its move back. */
+type Op = { op: string; externalId?: string; dirId?: string; fileId?: string }
+export const pairedWithRemove = (item: Op, previous: Op | undefined) =>
+  item.op === 'ensure' && !!item.dirId && !item.fileId && previous?.op === 'remove' && previous.externalId === item.externalId
+
+/** Batches of at most `size` items, and at most MAX_WANTED wanted entries (a lone item, or a remove and its move back, go through whole). */
 export const batches = (items: StackItem[], size: number): StackItem[][] => {
   const result: StackItem[][] = []
   let current: StackItem[] = []
   let wanted = 0
   for (const item of items) {
     const count = item.op === 'sync' ? item.wanted.length : 0
-    if (current.length > 0 && (current.length >= size || wanted + count > MAX_WANTED)) {
+    if (current.length > 0 && !pairedWithRemove(item, current.at(-1)) && (current.length >= size || wanted + count > MAX_WANTED)) {
       result.push(current)
       current = []
       wanted = 0

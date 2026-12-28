@@ -16,7 +16,7 @@ Required:
 Optional, with their defaults in `src/config.ts`:
 
 - `LOCATOR_URL` and `LOCATOR_TOKEN`: the instance of a person nobody else knows
-- `RABBITMQ_PREFETCH` (4), `BATCH_SIZE` (200)
+- `RABBITMQ_PREFETCH` (4), `BATCH_SIZE` (199; 200 is accepted and used as 199)
 - `APP_SLUG`, `POINTER_SUFFIX`, `POINTER_MIME`, `POINTER_FOLDER`
 - `LANGUAGE_MAP_OVERRIDES`: JSON
 - `RESYNC_START_DELAY_SECONDS` (60), `RESYNC_INTERVAL_SECONDS` (86400)
