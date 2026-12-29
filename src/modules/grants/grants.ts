@@ -14,7 +14,7 @@ import type { Pointers, Who } from '../pointers/reconcile.ts'
 export const groupDocId = (orgId: string, externalId: string): string =>
   'b2b-group-' + createHash('sha256').update(`${orgId.trim()}\0${externalId.trim()}`).digest('hex').slice(0, 32)
 
-export const hostOf = (instance: string): string => instance.replace(/^https?:\/\//, '').replace(/\/$/, '')
+export const hostOf = (instance: string): string => instance.replace(/^https?:\/\//, '').replace(/\/$/, '').toLowerCase()
 
 const who = (p: Person): Who => ({ sub: p.sub, email: p.email, instance: p.workplace_fqdn ?? null })
 

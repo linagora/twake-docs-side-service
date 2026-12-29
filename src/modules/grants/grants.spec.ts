@@ -18,4 +18,15 @@ describe('the members of a drive', () => {
   ])('an entry not ready gives no right: %s', (_, entries) => {
     expect(docsMembersOf(entries)).toEqual(bob(true))
   })
+
+  it.each([
+    ['write then read', [false, true]],
+    ['read then write', [true, false]]
+  ])('two entries of one instance without an e-mail, one with capitals, keep the write: %s', (_, rights) => {
+    const entries = [
+      { member: 'https://bob.example.net', read_only: rights[0], status: 'ready' },
+      { member: 'https://Bob.Example.net/', read_only: rights[1], status: 'ready' }
+    ]
+    expect(docsMembersOf(entries)).toEqual([{ workplace_fqdn: 'bob.example.net', read_only: false }])
+  })
 })
