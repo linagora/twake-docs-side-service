@@ -45,3 +45,17 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Decided by: agent (orchestrator), to be confirmed by Crash-- (CTO)
 - Why: the stack (linagora/cozy-stack#5747 to #5750) applies a command only when its user-id is one of `pointers.senders`, and the broker refuses a user-id that is not the connected user. A command without one went to the dead letter queue.
 - Scope: that user must be listed in `pointers.senders` of the stack. A replayed message gets the user of the replaying connection, not the one of the first message.
+
+## 2026-12-29, [Architecture] The double message of a creation from Drive is fixed at its source
+
+- Decision: the double message of a creation from Drive is fixed at its source. The repair in the stack stays, as a safety net.
+- Decided by: Crash-- (CTO), 2026-12-29
+- Why: the `ensure` without a folder could reach the stack first, and the stack then drops the folder and the proof of the creation.
+- Scope: creations from Drive ([linagora/cozy-stack#5752](https://github.com/linagora/cozy-stack/pull/5752#issuecomment-8163568891)).
+
+## 2026-12-29, [Architecture] The creation alone writes the pointer of a document created from Drive
+
+- Decision: an `access.created` marked `placed: true` is ignored. `access.updated`, `access.deleted` and an unmarked `access.created` are followed as before. When Docs knows no instance for the creator, the creation looks it up in the directory by e-mail and keeps the folder and the proof. A creator the directory does not know either is brought in step, without the folder.
+- Decided by: an agent session (Claude Code), 2026-12-29, to be confirmed by Crash-- (CTO)
+- Why: handling one event at a time would slow every other event, and the access alone cannot tell that a creation follows.
+- Scope: Docs and the side service deploy in any order, after linagora/cozy-stack#5752: a stack without it refuses the command of a creation. The mark does something once both have it. A full sync handled before the creation still writes first, which the repair of the stack covers.

@@ -29,7 +29,7 @@ const sameHost = (a: string, b: string) => normalize(a) === normalize(b)
 /** A host, with a port when the instance has one: what drive.pointer.batch takes as an instance */
 const HOST = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:\d{1,5})?$/i
 /** The instance as the stack names it, an unicode domain in punycode, or null when it is no host */
-const asHost = (instance: string): string | null => {
+export const asHost = (instance: string): string | null => {
   const [, host = '', port = ''] = /^([^:]*)(:\d{1,5})?$/.exec(instance) ?? []
   // domainToASCII stops at a "/" or a "?" without a word: no such character may reach it
   const ascii = host && !/[\s/?#@\\]/.test(host) ? domainToASCII(host) : ''

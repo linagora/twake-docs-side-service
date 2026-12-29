@@ -5,8 +5,9 @@ import { DOCS } from '../events/topology.ts'
 import type { Handler } from '../events/router.ts'
 import type { Docs, DocumentInfo, Grant, Person } from '../product/port.ts'
 import { DocsError } from '../product/port.ts'
+import type { Directory } from '../directory/directory.ts'
 import type { Grants } from './grants/grants.ts'
-import { pointerName, type PointerOptions, type Pointers, type Who } from './pointers/reconcile.ts'
+import { asHost, pointerName,type PointerOptions, type Pointers, type Who } from './pointers/reconcile.ts'
 
 const document = z.object({
   id: z.string().min(1),
@@ -22,7 +23,8 @@ const access = z.object({
   email: z.string().nullable().optional(),
   workplace_fqdn: z.string().nullable().optional(),
   managed: z.boolean().optional(),
-  by_grant: z.boolean().optional()
+  by_grant: z.boolean().optional(),
+  placed: z.boolean().optional()
 })
 
 const person = z.object({ sub: z.string().nullable(), email: z.string().nullable(), workplace_fqdn: z.string().nullable().optional() })
@@ -70,10 +72,11 @@ export const docsRoutes = (deps: {
   docs: Docs
   pointers: Pointers
   grants: Grants
+  directory: Directory
   options: PointerOptions
   logger: Logger
 }): Record<string, Handler> => {
-  const { docs, pointers, grants, options } = deps
+  const { docs, pointers, grants, directory, options } = deps
 
   const toGrant = (g: z.infer<typeof grant>): Grant => ({
     id: g.grant_id,
@@ -110,10 +113,13 @@ export const docsRoutes = (deps: {
       // Created from Drive: the pointer goes where the creator was, in a shared
       // drive only if they write to it, else in their Docs folder
       const info = await documentOf(docs, doc.id)
-      const home = info?.owners.find((o) => o.sub === creator)?.workplace_fqdn
-      if (!home) return
+      const owner = info?.owners.find((o) => o.sub === creator)
+      const known = owner?.workplace_fqdn || (owner?.email ? await directory.locate(owner.email) : null)
+      // The host as the stack takes it: the directory may write it otherwise than Drive
+      const home = known ? asHost(known) : null
+      if (!home) return pointers.reconcile([{ sub: creator, email: owner?.email }], doc.id)
       const name = pointerName(doc.title ?? '', options.suffix)
-      if (doc.placement.instance === home) {
+      if (asHost(doc.placement.instance) === home) {
         await pointers.send([{ op: 'ensure', instance: home, externalId: doc.id, name, role: 'owner', dirId: doc.placement.dir_id, proof: doc.placement.proof }])
         return
       }
@@ -148,7 +154,12 @@ export const docsRoutes = (deps: {
     [DOCS.documentRestored]: async (event) => trashOrRestore(parse(document, event).id, 'restore'),
     // Destroyed for good: the pointers left go at the next resynchronisation
     [DOCS.documentDeleted]: async () => {},
-    [DOCS.accessCreated]: async (event) => accessChanged(parse(access, event)),
+    [DOCS.accessCreated]: async (event) => {
+      const a = parse(access, event)
+      // Creator of a document created from Drive: only its creation may write the pointer, the stack drops the
+      // folder and the proof once one exists
+      if (!a.placed) await accessChanged(a)
+    },
     [DOCS.accessUpdated]: async (event) => accessChanged(parse(access, event)),
     // A managed access also goes when its person leaves the document, with no grant event after it (MBR-11)
     [DOCS.accessDeleted]: async (event) => accessChanged(parse(access, event), true),
