@@ -50,6 +50,8 @@ export const createDocsClient = (options: {
         const body: unknown = JSON.parse(text)
         json = true
         if (body && typeof body === 'object' && 'reason' in body && typeof body.reason === 'string') reason = body.reason
+        // Docs says it knows nobody to act for only in the text of its 401
+        else if (response.status === 401 && body && typeof body === 'object' && 'detail' in body && body.detail === 'Unknown user.') reason = 'unknown_user'
       } catch {
         // not JSON: no reason
       }
@@ -154,7 +156,15 @@ export const createDocsClient = (options: {
     },
 
     async getDocument(person, id): Promise<DocSummary> {
-      const d = await call<ApiDocument>('GET', api(`/documents/${segment(id)}/`), undefined, person)
+      let d: ApiDocument
+      try {
+        d = await call<ApiDocument>('GET', api(`/documents/${segment(id)}/`), undefined, person)
+      } catch (err) {
+        // A JSON answer is of Docs itself: an ingress or a route it does not have answers otherwise
+        if (err instanceof DocsError && err.json && err.status === 403) throw new DocsError(403, err.message, 'no_access', true)
+        if (err instanceof DocsError && err.json && err.status === 404) throw new DocsError(404, err.message, 'no_document', true)
+        throw err
+      }
       return { id: d.id, title: d.title ?? '', userRole: d.user_role, deleted: d.deleted_at !== null }
     },
 

@@ -66,3 +66,10 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Decided by: an agent session (Claude Code), 2026-12-29, to be confirmed by Crash-- (CTO)
 - Why: Docs keeps one member per e-mail in a grant, so the list sent with two entries for one person left the right to their order.
 - Scope: the members events (`member.added`, `member.updated`, `member.removed`) apply entry by entry; the stack publishes the right that holds for all the entries of one person, same instance or same e-mail, and a removal under each of her e-mails (linagora/cozy-stack#5768), and the full list brings them back in step.
+
+## 2026-12-30, [Architecture] A copy goes to the trash only when Docs refuses its source
+
+- Decision: the file of a copy made in Drive goes to the trash only when Docs itself answers that the person has no access to the source (a JSON 403) or that the source is gone (a JSON 404). Any other answer is an error, and the message is tried again.
+- Decided by: an agent session (Claude Code), 2026-12-30, to be confirmed by Crash-- (CTO)
+- Why: a wrong service token, a route Docs does not have yet during a deployment, or a person without a Docs account all put the copy in the trash.
+- Scope: the read of the source on behalf of the person who copies. A refusal of the copy itself (`forbidden`, `key_mismatch`) still sends the file to the trash.

@@ -346,20 +346,15 @@ export class FakeDocs implements Docs {
     return { applied: true }
   }
 
-  private requireUser(sub: string) {
-    if (!this.people.has(sub)) throw new DocsError(401, 'Unknown user.')
-  }
-
   async getDocument(person: OnBehalf, id: string) {
-    // As Docs: the instance, when given, names the person, whatever the sub of the stack
+    // As Docs: the instance, when given, names the person, whatever the sub of the stack. The errors are those of the client
     const found = person.instance ? this.ownerOf(person.instance) : person.sub
-    if (found === 'none' || found === 'refused') throw new DocsError(401, 'Unknown user.')
+    if (found === 'none' || found === 'refused' || !this.people.has(found)) throw new DocsError(401, 'Unknown user.', 'unknown_user', true)
     const sub = found
-    this.requireUser(sub)
     const doc = this.docs.get(id)
-    if (!doc) throw new DocsError(404, 'not found')
+    if (!doc) throw new DocsError(404, 'no_document', 'no_document', true)
     const role = this.roleOf(id, sub)
-    if (!role) throw new DocsError(403, 'forbidden')
+    if (!role) throw new DocsError(403, 'no_access', 'no_access', true)
     return { id, title: doc.title, userRole: role, deleted: this.isDeleted(id) }
   }
 

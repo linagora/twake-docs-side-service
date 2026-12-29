@@ -179,6 +179,43 @@ describe('a forged pointer does not give a drive a document it cannot read (B1)'
     expect([...t.docs.docs.keys()].filter((id) => id.startsWith('MINE-copy'))).toHaveLength(1)
   })
 
+  it('a copy is tried again, not trashed, when Docs does not say whether the person reads the source', async () => {
+    const answers = [
+      new DocsError(401, 'GET /api/v1.0/documents/MINE/: 401 {"detail":"Invalid server-to-server token."}', undefined, true),
+      new DocsError(404, 'GET /api/v1.0/documents/MINE/: 404 <html>Not Found</html>')
+    ]
+    for (const answer of answers) {
+      const t = setup()
+      t.docs.addDoc('MINE', 'Mine', { accesses: { alice: 'owner' } })
+      const copied = { id: 'c2', instance: ALICE, name: 'Mine (copie).docs-note', metadata: { externalId: 'MINE', externalCopyOf: 'o' }, actor: { sub: 'alice' }, written_by: 'drive', updated_at: at(1) }
+      vi.spyOn(t.docs, 'getDocument').mockRejectedValueOnce(answer)
+      await expect(t.emit(DRIVE.fileCopied, copied)).rejects.toBe(answer)
+      expect(t.stack.sent).toEqual([])
+      await t.emit(DRIVE.fileCopied, copied)
+      expect([...t.docs.docs.keys()].filter((id) => id.startsWith('MINE-copy'))).toHaveLength(1)
+    }
+  })
+
+  it('a copy goes to the trash when Docs says the person has no access to the source, or that it is gone', async () => {
+    for (const [id, source] of [['c3', 'SECRET'], ['c4', 'GONE']]) {
+      const t = setup()
+      t.docs.addDoc('SECRET', 'Secret', { accesses: { bob: 'owner' } })
+      await t.emit(DRIVE.fileCopied, { id, instance: ALICE, name: 'x.docs-note', metadata: { externalId: source, externalCopyOf: 'o' }, actor: { sub: 'alice' }, written_by: 'drive', updated_at: at(1) })
+      expect(t.stack.sent).toEqual([expect.objectContaining({ op: 'trash', fileId: id })])
+    }
+  })
+
+  it('the client reads a refusal of Docs as no access, no document, or nobody to act for, and anything else as it came', async () => {
+    const client = (status: number, body: string) => createDocsClient({ baseUrl: 'http://docs', token: 't', fetch: (async () => new Response(body, { status })) as typeof globalThis.fetch })
+    const read = (status: number, body: string) => client(status, body).getDocument({ sub: 'alice', instance: ALICE }, 'D').catch((err: DocsError) => [err.status, err.reason ?? null])
+    expect(await read(403, '{"detail":"You do not have permission to perform this action."}')).toEqual([403, 'no_access'])
+    expect(await read(404, '{"detail":"No Document matches the given query."}')).toEqual([404, 'no_document'])
+    expect(await read(401, '{"detail":"Unknown user."}')).toEqual([401, 'unknown_user'])
+    expect(await read(401, '{"detail":"Invalid server-to-server token."}')).toEqual([401, null])
+    expect(await read(404, '<html>Not Found</html>')).toEqual([404, null])
+    expect(await read(403, '<html>Forbidden</html>')).toEqual([403, null])
+  })
+
   it('a move without actor between two drives is refused when the drive left holds no grant on the document', async () => {
     const t = setup()
     t.docs.addDoc('SECRET', 'Secret', { accesses: { alice: 'owner' } })
