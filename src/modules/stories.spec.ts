@@ -30,7 +30,7 @@ const setup = (batchSize = 200) => {
   const pointers = createPointers({ docs, stack, directory, options: opts, logger })
   const grants = createGrants({ docs, stack, directory, pointers, logger })
   const routes: Record<string, Handler> = {
-    ...docsRoutes({ docs, pointers, grants, options: opts, logger }),
+    ...docsRoutes({ docs, pointers, grants, directory, options: opts, logger }),
     ...driveRoutes({ docs, pointers, options: opts, logger }),
     ...platformRoutes({ docs, pointers, grants, languageOverrides: {}, logger })
   }
