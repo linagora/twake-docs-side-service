@@ -86,4 +86,4 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Decision: a person who reads a document by its link in Docs alone (Docs answers with no role) and copies it in Drive gets a copy of her own. When the copy lands in a shared drive, the drive gets a grant on it, as when she makes it in her own folder and moves it into the drive.
 - Decided by: an agent session (Claude Code), 2026-12-30, to be confirmed by Crash-- (CTO)
 - Why: that reading counted as no access, so her copy went to the trash. The copy is a new document she owns, without the shares of its source, so the members of the drive get what she could give them by a move.
-- Scope: a pointer she uploads by hand to such a document is left as it is.
+- Scope: a member of a drive who copies reads it by its link too when Docs, asked by her instance, answers with no role; a role it gives there does not count, and an instance where Docs knows nobody gives no reading. A pointer she uploads by hand to such a document is left as it is.

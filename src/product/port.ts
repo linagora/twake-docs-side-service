@@ -96,7 +96,7 @@ export interface DocSummary {
 }
 
 export interface OnBehalf {
-  sub: string
+  sub?: string
   instance?: string
 }
 
