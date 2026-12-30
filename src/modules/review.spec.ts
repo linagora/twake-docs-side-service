@@ -213,14 +213,14 @@ describe('a forged pointer does not give a drive a document it cannot read (B1)'
     expect([...t.docs.docs.keys()].filter((id) => id.startsWith('OPEN-copy'))).toHaveLength(1)
   })
 
-  it('a copy read by its link alone gives the members of a shared drive no access', async () => {
+  it('a copy read by its link alone in a shared drive goes to its members, as after a move into the drive', async () => {
     const t = setup()
     t.docs.addDoc('OPEN', 'Open', { accesses: { bob: 'owner' }, link: true })
     await t.emit(DRIVE.fileCopied, { id: 'c7', instance: ALICE, name: 'Open (copie).docs-note', metadata: { externalId: 'OPEN', externalCopyOf: 'o' }, actor: { sub: 'alice' }, drive_id: 'team', drive_name: 'Team', written_by: 'drive', updated_at: at(1) })
     const copy = [...t.docs.docs.keys()].find((id) => id.startsWith('OPEN-copy'))!
     expect(copy).toBeDefined()
     expect(t.stack.sent.some((it) => it.op === 'trash' || it.op === 'remove')).toBe(false)
-    expect(grantsOf(t, copy)).toEqual([])
+    expect(grantsOf(t, copy)).toHaveLength(1)
   })
 
   it('a copy by a person Docs does not know yet stays where it is, its message tried again', async () => {
