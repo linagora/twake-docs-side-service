@@ -102,3 +102,10 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Decided by: an agent session (Claude Code), 2026-12-30, to be confirmed by Crash-- (CTO)
 - Why: listed as a member, the owner would still hold the documents through the drive, and the sync of her pointers would remove them.
 - Scope: `sharing.drive.state`. A stack without `owner` empties the list as before. Docs must accept `owner` on the source members route.
+
+## 2026-12-30, [Architecture] The pointer of a copy is dated when Docs has made the copy
+
+- Decision: the `ensure` that points the file of a copy made in Drive to its new document carries the time it is sent, after Docs answered, not the date of the copy gesture. When the copy was made by an earlier delivery of the message, the name is the title Docs holds, not the name of the event.
+- Decided by: an agent session (Claude Code), 2026-12-30, to be confirmed by Crash-- (CTO)
+- Why: a full `sync` of the person read before Docs had the copy, so without it, came later than the gesture: the stack destroyed the file of the copy, and the next `sync` made another one in the Docs folder.
+- Scope: a name given to the file in Drive before Docs answered is replaced at once by the title of the copy, where the next full `sync` replaced it before. The grant of the drive keeps the date of the gesture.

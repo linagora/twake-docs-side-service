@@ -451,6 +451,51 @@ describe('stories, without a database', () => {
     expect(t.docs.copies.size).toBe(1)
   })
 
+  it('M5: a full sync read before Docs made the copy leaves the file of the copy where it is', async () => {
+    t.docs.addDoc('M', 'M', { accesses: { alice: 'owner' } })
+    const original = t.stack.put(ALICE, { externalId: 'M', name: 'M.docs-note', role: 'owner' })
+    const copy = t.stack.copyFile(ALICE, original.fileId, 'M (copie).docs-note')
+    await t.emit(DRIVE.fileCopied, { id: copy.fileId, instance: ALICE, name: copy.name, metadata: { externalId: 'M', externalCopyOf: original.fileId }, written_by: 'drive', actor: { sub: 'alice' }, updated_at: at(4) })
+    const copyId = [...t.docs.docs.keys()].find((id) => id.startsWith('M-copy'))!
+    await t.stack.send([{ op: 'sync', instance: ALICE, scope: 'personal', wanted: [{ externalId: 'M', name: 'M.docs-note', role: 'owner', trashed: false }], asOf: at(5) }])
+    expect(t.stack.pointerOf(ALICE, copyId)).toMatchObject({ fileId: copy.fileId })
+  })
+
+  it('M5: a copy handled a second time keeps the name it took since the first', async () => {
+    t.docs.addDoc('M', 'M', { accesses: { alice: 'owner' } })
+    const original = t.stack.put(ALICE, { externalId: 'M', name: 'M.docs-note', role: 'owner' })
+    const copy = t.stack.copyFile(ALICE, original.fileId, 'M (copie).docs-note')
+    const copied = { id: copy.fileId, instance: ALICE, name: copy.name, metadata: { externalId: 'M', externalCopyOf: original.fileId }, written_by: 'drive', actor: { sub: 'alice' }, updated_at: at(4) }
+    await t.emit(DRIVE.fileCopied, copied)
+    const copyId = [...t.docs.docs.keys()].find((id) => id.startsWith('M-copy'))!
+    // The stack dates the name it takes
+    Object.assign(t.stack.files.get(ALICE)!.get(copy.fileId)!, { name: 'Budget.docs-note', asOf: new Date().toISOString() })
+    await t.emit(DRIVE.fileUpdated, { id: copy.fileId, instance: ALICE, name: 'Budget.docs-note', metadata: { externalId: copyId }, actor: { sub: 'alice' } })
+    expect(t.docs.docs.get(copyId)!.title).toBe('Budget')
+
+    await t.emit(DRIVE.fileCopied, copied)
+
+    expect(t.stack.pointerOf(ALICE, copyId)!.name).toBe('Budget.docs-note')
+  })
+
+  it('a copy moved into a drive of another instance keeps its new name when the move is handled a second time', async () => {
+    t.docs.addDoc('M', 'M', { accesses: { alice: 'owner' } })
+    t.stack.addDrive(ACME, { id: 'team', name: 'Team', rootIds: ['root'], members: [] })
+    const original = t.stack.put(ALICE, { externalId: 'M', name: 'M.docs-note', role: 'owner' })
+    const copy = t.stack.copyFile(ALICE, original.fileId, 'M (copie).docs-note')
+    t.stack.files.get(ALICE)!.delete(copy.fileId)
+    const arrived = t.stack.put(ACME, { externalId: 'M', name: copy.name, copyOf: original.fileId, dirId: 'root', driveId: 'team' })
+    const moved = { id: arrived.fileId, instance: ACME, name: copy.name, metadata: { externalId: 'M', externalCopyOf: original.fileId }, written_by: 'drive', actor: { sub: 'alice' }, drive_id: 'team', drive_name: 'Team', updated_at: at(1), from: { id: copy.fileId, instance: ALICE, dir_id: 'docs', drive_id: '', actor: { sub: 'alice' } } }
+    await t.emit(DRIVE.fileMoved, moved)
+    const copyId = [...t.docs.docs.keys()].find((id) => id.startsWith('M-copy'))!
+    t.docs.docs.get(copyId)!.title = 'Budget'
+    Object.assign(t.stack.files.get(ACME)!.get(arrived.fileId)!, { name: 'Budget.docs-note', asOf: new Date().toISOString() })
+
+    await t.emit(DRIVE.fileMoved, moved)
+
+    expect(t.stack.files.get(ACME)!.get(arrived.fileId)!.name).toBe('Budget.docs-note')
+  })
+
   it('a copy moved to another instance before file.copied is one document, one pointer, on the instance it arrived in', async () => {
     t.docs.addDoc('M', 'M', { accesses: { alice: 'owner' } })
     const original = t.stack.put(ALICE, { externalId: 'M', name: 'M.docs-note', role: 'owner' })
@@ -467,6 +512,17 @@ describe('stories, without a database', () => {
     expect(t.stack.pointerOf(ALICE, copies[0]!)).toBe(null)
     expect(t.stack.pointerOf(ALICE, 'M')!.fileId).toBe(original.fileId)
     expect(t.stack.names(ALICE)).toEqual(['M.docs-note'])
+  })
+
+  it('a copy moved into a drive of another instance before file.copied keeps no personal role there', async () => {
+    t.docs.addDoc('M', 'M', { accesses: { alice: 'owner' } })
+    t.stack.addDrive(ACME, { id: 'team', name: 'Team', rootIds: ['root'], members: [] })
+    const original = t.stack.put(ALICE, { externalId: 'M', name: 'M.docs-note', role: 'owner' })
+    const copy = t.stack.copyFile(ALICE, original.fileId, 'M (copie).docs-note')
+    t.stack.files.get(ALICE)!.delete(copy.fileId)
+    const arrived = t.stack.put(ACME, { externalId: 'M', name: copy.name, copyOf: original.fileId, dirId: 'root', driveId: 'team', role: 'owner' })
+    await t.emit(DRIVE.fileMoved, { id: arrived.fileId, instance: ACME, name: copy.name, metadata: { externalId: 'M', externalCopyOf: original.fileId, externalRole: 'owner' }, written_by: 'drive', actor: { sub: 'alice' }, drive_id: 'team', drive_name: 'Team', updated_at: at(1), from: { id: copy.fileId, instance: ALICE, dir_id: 'docs', drive_id: '', actor: { sub: 'alice' } } })
+    expect(t.stack.files.get(ACME)!.get(arrived.fileId)).toMatchObject({ externalId: expect.stringMatching(/^M-copy/), role: undefined })
   })
 
   it('a copy made on an organization instance is made for an owner of the source, in the drive', async () => {
@@ -556,7 +612,7 @@ describe('stories, without a database', () => {
     expect(t.docs.grantsById.size).toBe(0)
   })
 
-  it('the effects of an accepted gesture carry its date as asOf, the corrections are dated now', async () => {
+  it('the corrections of a gesture and the pointer of a copy are dated now', async () => {
     t.docs.addDoc('X', 'X', { accesses: { alice: 'owner', bob: 'editor' } })
     t.docs.addDoc('Z', 'Z', { accesses: { alice: 'owner', bob: 'reader' } })
     // A refused move goes back, a refused trash is restored, a rename refused comes back, a copy is ensured
@@ -566,8 +622,7 @@ describe('stories, without a database', () => {
     await t.emit(DRIVE.fileCopied, { id: 'c1', instance: ALICE, name: 'Z (copie).docs-note', metadata: { externalId: 'Z' }, actor: { sub: 'alice' }, updated_at: at(4) })
     const dates = t.stack.sent.map((it) => it.asOf)
     expect(dates).toHaveLength(5)
-    expect(dates.slice(0, 4).every((date) => date > at(4))).toBe(true)
-    expect(dates[4]).toBe(at(4))
+    expect(dates.every((date) => date > at(4))).toBe(true)
   })
 
   it('a gesture of the stack without a date takes the time of the event', async () => {
