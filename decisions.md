@@ -87,3 +87,10 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Decided by: an agent session (Claude Code), 2026-12-30, to be confirmed by Crash-- (CTO)
 - Why: that reading counted as no access, so her copy went to the trash. The copy is a new document she owns, without the shares of its source, so the members of the drive get what she could give them by a move.
 - Scope: a member of a drive who copies reads it by its link too when Docs, asked by her instance, answers with no role; a role it gives there does not count, and an instance where Docs knows nobody gives no reading. A pointer she uploads by hand to such a document is left as it is.
+
+## 2026-12-30, [Architecture] The state of a drive brings its members in step within its documents
+
+- Decision: on `sharing.drive.state`, the members of the drive are brought in step only within the documents Docs reports. A move into a drive with `drive_members` brings them in step at once, within the document moved. No full `sync` of each member is sent.
+- Decided by: an agent session (Claude Code), 2026-12-30, to be confirmed by Crash-- (CTO)
+- Why: a person in 20 shared drives got the same full list 21 times in one night, and a full list read before a copy existed could destroy the file of that copy. A pass over every document of the drive on each state costs the stack far more: 144 messages for one new document among 142, where one is enough.
+- Scope: a state that changes no document sends nothing. A move without `drive_members` into a drive whose members Docs already knows gives a grant no state reports: a member who had a personal pointer of that document keeps it until the night pass, which still sends one full `sync` per person.

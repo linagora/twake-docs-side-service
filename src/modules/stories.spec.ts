@@ -216,19 +216,18 @@ describe('stories, without a database', () => {
     })
   })
 
-  // S2, review of eb98bc1: a grant born with its members (a move between drives, MOV-22) gets the same list from the next state
-  it('a state that changes no member still takes the personal pointer of a member who sees the document in the drive', async () => {
+  // S2: a grant born of a move may have its members already, and then no state reports it
+  it('a move into a drive takes at once the personal pointer of a member who sees the document there', async () => {
     t.docs.addDoc('S', 'S', { accesses: { alice: 'owner', bob: 'editor' } })
     t.stack.put(BOB, { externalId: 'S', name: 'S.docs-note' })
-    const grantId = t.docs.addGrant('S', { source_kind: 'shared_drive', source_id: 'team', owner_instance: ACME, role: 'editor' })
     const bob = { member: `https://${BOB}`, email: 'bob@example.net', read_only: false, status: 'ready' }
-    await t.docs.putGrantMembers(grantId, [{ email: 'bob@example.net', workplace_fqdn: BOB }], at(5))
-    expect(t.stack.names(BOB)).toEqual(['S.docs-note'])
 
-    await t.emit(DRIVE.driveState, { sharing_id: 'team', instance: ACME, name: 'Team', file_ids: [], at: at(6), members: [bob] })
-
-    expect(t.docs.calls.filter((c) => c.startsWith('putSourceMembers:'))).toHaveLength(1)
+    await t.emit(DRIVE.fileMoved, { id: 'x-in', instance: ACME, name: 'S.docs-note', metadata: { externalId: 'S', externalRole: 'owner' }, drive_id: 'team', drive_name: 'Team', actor: { sub: 'alice' }, from: { id: 'x-old', instance: ALICE, dir_id: 'docs', drive_id: '', actor: { sub: 'alice' } }, updated_at: at(1), drive_members_at: at(1), drive_members: [bob] })
     expect(t.stack.names(BOB)).toEqual([])
+
+    const sent = t.stack.sent.length
+    await t.emit(DRIVE.driveState, { sharing_id: 'team', instance: ACME, name: 'Team', file_ids: [], at: at(6), members: [bob] })
+    expect(t.stack.sent.slice(sent)).toEqual([])
   })
 
   it('the first grant of a drive asks the stack for its members, and the answer gives them their access', async () => {

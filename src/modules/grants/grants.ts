@@ -44,6 +44,8 @@ export const docsMembersOf = (members: StateMember[]): Member[] => {
   return [...byEmail.values()]
 }
 
+export const membersWho = (members: Member[]): Who[] => members.map((m) => ({ sub: null, email: m.email, instance: m.workplace_fqdn }))
+
 /** A shared drive as its owner holds it: the data of a sharing.drive.state event. */
 export interface DriveState {
   sharing_id: string
@@ -101,10 +103,13 @@ export const createGrants = (deps: { docs: Docs; stack: Stack; directory: Direct
     const members = docsMembersOf(state.members)
     // Docs reports only the documents whose members the state changes
     const reports = await docs.putSourceMembers({ kind: 'shared_drive', id: state.sharing_id }, members, state.at)
-    for (const report of reports) await pointers.reconcile(touched([report]), report.document_id)
-    // A member already holding a personal pointer sees the document in the drive now (S2), also on a grant
-    // born with its members (a move between drives) that no report names: one sync of the members, whatever the reports
-    await pointers.reconcile(members.map((m) => ({ sub: null, email: m.email, instance: m.workplace_fqdn })))
+    // A member holding a personal pointer of a reported document sees it in the drive now (S2), touched or not. No
+    // full sync of the members: it would race the copies they make meanwhile
+    for (const report of reports) {
+      const changed = touched([report])
+      const emails = new Set(changed.map((p) => p.email?.toLowerCase()))
+      await pointers.reconcile([...changed, ...membersWho(members).filter((p) => !emails.has(p.email!))], report.document_id)
+    }
   }
 
   return { sync, driveState }
