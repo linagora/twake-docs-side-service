@@ -73,3 +73,10 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Decided by: an agent session (Claude Code), 2026-12-30, to be confirmed by Crash-- (CTO)
 - Why: a wrong service token, a route Docs does not have yet during a deployment, or a person without a Docs account all put the copy in the trash.
 - Scope: the read of the source on behalf of the person who copies. A refusal of the copy itself (`forbidden`, `key_mismatch`) still sends the file to the trash.
+
+## 2026-12-30, [Architecture] An event for a person Docs does not know is tried again
+
+- Decision: a 401 `Unknown user.` of Docs is an error like the others: the message gets the usual tries, then goes to the dead letter queue.
+- Decided by: an agent session (Claude Code), 2026-12-30, to be confirmed by Crash-- (CTO)
+- Why: `user.created` makes the account too, so a gesture made shortly before it goes through on a later try, without a replay by hand.
+- Scope: Docs gives the same answer when two active accounts share an instance; signing in does not fix that one, and its messages end in the dead letter queue after the tries.
