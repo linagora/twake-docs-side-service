@@ -339,6 +339,46 @@ describe('the members of a drive (B2)', () => {
     await t.emit(DRIVE.memberUpdated, { sharing_id: 'team', instance: ACME, owner: true, drive: true, member: `https://${BOB}`, email: 'bob@example.net', status: 'revoked' })
     expect(t.docs.roleOf('S', 'bob')).toBe(null)
   })
+
+  describe('a member whose e-mail changed', () => {
+    const renamed = async () => {
+      const t = setup()
+      t.docs.addDoc('S', 'S', { accesses: { alice: 'owner' } })
+      const g = t.docs.addGrant('S', { source_kind: 'shared_drive', source_id: 'team', owner_instance: ACME, role: 'editor' })
+      await t.docs.putGrantMembers(g, [{ email: 'bob@example.net', workplace_fqdn: BOB }], at(0))
+      t.docs.people.get('bob')!.email = 'bob.new@example.net'
+      t.docs.calls.length = 0
+      return t
+    }
+    const updated = { sharing_id: 'team', instance: ACME, owner: true, drive: true, member: `https://${BOB}`, email: 'bob.new@example.net', previous_email: 'Bob@example.net' }
+
+    it('gets the new e-mail and leaves the former one in one change, and keeps her access', async () => {
+      const t = await renamed()
+      await t.emit(DRIVE.memberUpdated, { ...updated, status: 'ready' })
+      expect(t.docs.calls.filter((c) => c.startsWith('postMembers'))).toEqual(['postMembers:team:+bob.new@example.net-bob@example.net'])
+      expect(t.docs.roleOf('S', 'bob')).toBe('editor')
+    })
+
+    it('leaving the drive, loses the rows of both e-mails', async () => {
+      const t = await renamed()
+      await t.emit(DRIVE.memberUpdated, { ...updated, status: 'revoked' })
+      expect(t.docs.calls.filter((c) => c.startsWith('postMembers'))).toEqual(['postMembers:team:+-bob.new@example.net,bob@example.net'])
+      expect(t.docs.roleOf('S', 'bob')).toBe(null)
+    })
+
+    it('invited by e-mail and not yet in, leaves the row of the former e-mail too', async () => {
+      const t = await renamed()
+      const { member: _, ...invited } = updated
+      await t.emit(DRIVE.memberUpdated, { ...invited, status: 'pending' })
+      expect(t.docs.calls.filter((c) => c.startsWith('postMembers'))).toEqual(['postMembers:team:+-bob.new@example.net,bob@example.net'])
+    })
+
+    it('told with the same e-mail in another case, is only added', async () => {
+      const t = await renamed()
+      await t.emit(DRIVE.memberUpdated, { ...updated, previous_email: 'BOB.new@example.net', status: 'ready' })
+      expect(t.docs.calls.filter((c) => c.startsWith('postMembers'))).toEqual(['postMembers:team:+bob.new@example.net-'])
+    })
+  })
 })
 
 describe('a grant of a drive in late (C2)', () => {

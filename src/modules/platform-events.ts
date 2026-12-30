@@ -44,6 +44,7 @@ const driveMember = z.object({
   drive: z.boolean().optional(),
   member: z.string().optional(),
   email: z.string().optional(),
+  previous_email: z.string().optional(),
   read_only: z.boolean().optional(),
   status: z.string().optional()
 })
@@ -103,15 +104,19 @@ export const platformRoutes = (deps: {
       logger.warn({ sharingId: m.sharing_id }, 'a drive member without e-mail: skipped')
       return
     }
+    const email = m.email.toLowerCase()
+    // A new e-mail of the member: the row of the former one goes in the same change, or it would keep the access
+    const previous = m.previous_email?.toLowerCase()
+    const former = previous && previous !== email ? [{ email: previous }] : []
     if (!m.member) {
       // A person invited by e-mail who has not accepted has no instance yet: only she goes. The stack revokes a
       // drive member by member, so an event without an instance never means the whole drive.
-      await changeMembers(source, { add: [], remove: [{ email: m.email.toLowerCase() }] }, at)
+      await changeMembers(source, { add: [], remove: [{ email }, ...former] }, at)
       return
     }
-    const member: Member = { email: m.email.toLowerCase(), workplace_fqdn: hostOf(m.member), read_only: m.read_only ?? false }
+    const member: Member = { email, workplace_fqdn: hostOf(m.member), read_only: m.read_only ?? false }
     const gone = removed || m.status !== 'ready'
-    const change = gone ? { add: [], remove: [member] } : { add: [member], remove: [] }
+    const change = gone ? { add: [], remove: [member, ...former] } : { add: [member], remove: former }
     // The member themself: a personal pointer goes once the drive shows the document (S2, S4)
     await changeMembers(source, change, at, [{ sub: null, email: member.email, instance: member.workplace_fqdn }])
   }
