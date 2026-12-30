@@ -1,5 +1,5 @@
 import pino from 'pino'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { loadConfig } from '../../config.ts'
 import { runOnce } from './once.ts'
 import type { Resync } from './resync.ts'
@@ -27,18 +27,22 @@ describe('the resynchronisation of a scheduled job', () => {
   })
 
   it('gives the hand back when the connection never closes, and leaves no timer behind', async () => {
-    const timers = () => process.getActiveResourcesInfo().filter((r) => r === 'Timeout').length
-    const before = timers()
-    const stuck = { connect: async () => {}, stop: () => new Promise<void>(() => {}) }
-    const resync: Resync = { run: async () => ({ people: 0, grants: 0, restored: 0, failures: 0 }) }
-    const started = Date.now()
-    expect(await runOnce({ resync, connection: stuck, logger, closeTimeoutMs: 50 })).toBe(0)
-    expect(Date.now() - started).toBeLessThan(1000)
-    expect(timers()).toBe(before)
-    // A close that resolves clears its timer too
-    const quick = { connect: async () => {}, stop: async () => {} }
-    expect(await runOnce({ resync, connection: quick, logger, closeTimeoutMs: 60_000 })).toBe(0)
-    expect(timers()).toBe(before)
+    // Simulated timers: the real ones of the process include those of vitest
+    vi.useFakeTimers()
+    try {
+      const stuck = { connect: async () => {}, stop: () => new Promise<void>(() => {}) }
+      const resync: Resync = { run: async () => ({ people: 0, grants: 0, restored: 0, failures: 0 }) }
+      const done = runOnce({ resync, connection: stuck, logger, closeTimeoutMs: 50 })
+      await vi.advanceTimersByTimeAsync(50)
+      expect(await done).toBe(0)
+      expect(vi.getTimerCount()).toBe(0)
+      // A close that resolves clears its timer too
+      const quick = { connect: async () => {}, stop: async () => {} }
+      expect(await runOnce({ resync, connection: quick, logger, closeTimeoutMs: 60_000 })).toBe(0)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('is off unless asked, and a replica runs no pass of its own unless asked', () => {
