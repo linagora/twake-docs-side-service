@@ -80,3 +80,10 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Decided by: an agent session (Claude Code), 2026-12-30, to be confirmed by Crash-- (CTO)
 - Why: `user.created` makes the account too, so a gesture made shortly before it goes through on a later try, without a replay by hand.
 - Scope: Docs gives the same answer when two active accounts share an instance; signing in does not fix that one, and its messages end in the dead letter queue after the tries.
+
+## 2026-12-30, [Product] A person who reads a document by its link in Docs gets her copy, and a drive gets it as after a move
+
+- Decision: a person who reads a document by its link in Docs alone (Docs answers with no role) and copies it in Drive gets a copy of her own. When the copy lands in a shared drive, the drive gets a grant on it, as when she makes it in her own folder and moves it into the drive.
+- Decided by: an agent session (Claude Code), 2026-12-30, to be confirmed by Crash-- (CTO)
+- Why: that reading counted as no access, so her copy went to the trash. The copy is a new document she owns, without the shares of its source, so the members of the drive get what she could give them by a move.
+- Scope: a pointer she uploads by hand to such a document is left as it is.
