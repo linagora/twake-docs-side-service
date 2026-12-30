@@ -21,7 +21,7 @@ const who = (p: Person): Who => ({ sub: p.sub, email: p.email, instance: p.workp
 /** The people whose access a members change touched. */
 export const touched = (reports: MembersReport[]): Who[] => reports.flatMap((r) => [...r.changed, ...r.removed]).map(who)
 
-const stateMember = z.object({ member: z.string().min(1), email: z.string().optional(), read_only: z.boolean().optional(), status: z.string().optional() })
+export const stateMember = z.object({ member: z.string().min(1), email: z.string().optional(), read_only: z.boolean().optional(), status: z.string().optional() })
 /** Invited by e-mail, pending or revoked: no instance yet, and no access to give */
 const notYetMember = z.object({ member: z.literal('').optional(), status: z.string().refine((s) => s !== 'ready' && s !== 'owner') })
 type StateMember = z.infer<typeof stateMember>
@@ -51,6 +51,10 @@ export interface DriveState {
   sharing_id: string
   members: StateMember[]
   at: string
+  ended?: boolean
+  org_drive?: boolean
+  /** The owner of an ended drive of a person, who keeps its documents */
+  owner?: StateMember
 }
 
 export interface Grants {
@@ -101,14 +105,18 @@ export const createGrants = (deps: { docs: Docs; stack: Stack; directory: Direct
 
   const driveState = async (state: DriveState) => {
     const members = docsMembersOf(state.members)
+    // Anywhere else than in an ended drive of a person, an owner named apart is no part of the contract
+    const [owner] = docsMembersOf(state.ended && !state.org_drive && state.owner ? [state.owner] : [])
     // Docs reports only the documents whose members the state changes
-    const reports = await docs.putSourceMembers({ kind: 'shared_drive', id: state.sharing_id }, members, state.at)
+    const reports = await docs.putSourceMembers({ kind: 'shared_drive', id: state.sharing_id }, members, state.at, owner)
+    // The owner of an ended drive holds its documents by herself: her pointers are personal ones again
+    const people = membersWho(owner ? [...members, owner] : members)
     // A member holding a personal pointer of a reported document sees it in the drive now (S2), touched or not. No
     // full sync of the members: it would race the copies they make meanwhile
     for (const report of reports) {
       const changed = touched([report])
       const emails = new Set(changed.map((p) => p.email?.toLowerCase()))
-      await pointers.reconcile([...changed, ...membersWho(members).filter((p) => !emails.has(p.email!))], report.document_id)
+      await pointers.reconcile([...changed, ...people.filter((p) => !emails.has(p.email!))], report.document_id)
     }
   }
 
