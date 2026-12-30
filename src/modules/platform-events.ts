@@ -134,9 +134,9 @@ export const platformRoutes = (deps: {
       try {
         await docs.ensureUser({ sub, email: u.internalEmail, workplaceFqdn: u.workplaceFqdn, organizationId: u.organizationId })
       } catch (err) {
-        // The e-mail is another person's: no retry will change that
+        // Another sub holds the account: no retry will change that
         if (err instanceof DocsError && err.status === 409) {
-          logger.warn({ sub }, 'user.created refused by Docs: its e-mail leads to the account of another person; sent to the dead letter queue, to be played again once the link of that e-mail is removed by hand')
+          logger.warn({ sub }, 'user.created refused by Docs: the account its e-mail leads to has another sub; nothing was changed, sent to the dead letter queue. Do not change the links of e-mail changes by hand: what to do then is not decided yet')
           throw new DeadLetterError(err.message, { cause: err })
         }
         throw err
@@ -163,8 +163,8 @@ export const platformRoutes = (deps: {
       if (!asOf) throw new MalformedEventError(`${event.type}: a new mail without a readable timestamp`)
       const { documents } = await docs.changeEmail({ previousEmail: m.previousEmail, email: m.email, asOf }).catch((err: unknown) => {
         if (!(err instanceof DocsError) || err.status !== 409) throw err
-        // Never merged by the service: the person signed in under the new e-mail before the change reached Docs
-        logger.warn({ type: event.type }, 'two Docs accounts hold the e-mails of one person: sent to the dead letter queue, to be merged by hand')
+        // Never merged by the service: the two accounts may belong to two people
+        logger.warn({ type: event.type }, 'change of e-mail refused by Docs: two accounts hold the former and the new e-mail; sent to the dead letter queue. Check whose they are, and merge them only if they are one person. If they are two people, nothing was changed: leave the message in the dead letter queue and do not change the links of e-mail changes by hand, what to do then is not decided yet')
         throw new DeadLetterError(err.message, { cause: err })
       })
       await pointers.reconcile(touched(documents))
