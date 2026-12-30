@@ -180,6 +180,12 @@ export const driveRoutes = (deps: {
       const email = f.author.email!.toLowerCase()
       const info = await documentOf(docs, externalId)
       if (info && [...info.owners, ...info.accessors].some((p) => p.email?.toLowerCase() === email)) return true
+      // Docs finds her by her instance too, for a document she reads by its link alone: only that answer counts here
+      const role = await roleOf({ instance: f.author.instance }, externalId).catch((err: unknown) => {
+        if (err instanceof DocsError && err.status === 401 && err.reason === 'unknown_user') return null
+        throw err
+      })
+      if (role === 'link') return true
     } else if (f.actor && (await roleOf(ownerOn(f.actor, f.actorInstance), externalId)) !== null) return true
     return driveHolds(externalId, viaDrive)
   }

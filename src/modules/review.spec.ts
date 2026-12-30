@@ -646,6 +646,19 @@ describe('a member of a drive acts with her own rights, not the owner of the dri
     expect(refused.stack.sent).toEqual([expect.objectContaining({ op: 'trash', fileId: 'p' })])
   })
 
+  it('a member who reads the source by its link alone gets her copy; one Docs does not know on her instance does not', async () => {
+    const t = world({ alice: 'owner' })
+    t.docs.docs.get('D')!.link = true
+    await t.emit(DRIVE.fileCopied, onPointer(DRIVE.fileCopied, 'bob', { metadata: { externalId: 'D', externalCopyOf: 'o' } }))
+    const copy = [...t.docs.docs.keys()].find((id) => id.startsWith('D-copy'))!
+    expect(t.docs.roleOf(copy, 'bob')).toBe('owner')
+    expect(t.stack.sent.some((it) => it.op === 'trash')).toBe(false)
+    const unknown = world({ alice: 'owner' })
+    unknown.docs.docs.get('D')!.link = true
+    await unknown.emit(DRIVE.fileCopied, onPointer(DRIVE.fileCopied, 'nobody', { metadata: { externalId: 'D', externalCopyOf: 'o' } }))
+    expect(unknown.stack.sent).toEqual([expect.objectContaining({ op: 'trash', fileId: 'p' })])
+  })
+
   it('the client sends the e-mail of the author with a gesture and a copy', async () => {
     const bodies: Record<string, unknown>[] = []
     const docs = createDocsClient({ baseUrl: 'http://docs', token: 't', fetch: (async (_url: string, init: { body: string }) => (bodies.push(JSON.parse(init.body)), new Response('{"id":"c","created":true}', { status: 200 }))) as unknown as typeof globalThis.fetch })

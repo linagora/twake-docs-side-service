@@ -351,7 +351,7 @@ export class FakeDocs implements Docs {
   async getDocument(person: OnBehalf, id: string) {
     // As Docs: the instance, when given, names the person, whatever the sub of the stack. The errors are those of the client
     const found = person.instance ? this.ownerOf(person.instance) : person.sub
-    if (found === 'none' || found === 'refused' || !this.people.has(found)) throw new DocsError(401, 'Unknown user.', 'unknown_user', true)
+    if (!found || found === 'none' || found === 'refused' || !this.people.has(found)) throw new DocsError(401, 'Unknown user.', 'unknown_user', true)
     const sub = found
     const doc = this.docs.get(id)
     if (!doc) throw new DocsError(404, 'no_document', 'no_document', true)
