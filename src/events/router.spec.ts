@@ -112,4 +112,19 @@ describe('router', () => {
     await expect(router.handle(event('e2', UPDATED), activity(UPDATED))).rejects.not.toBeInstanceOf(DeadLetterError)
     expect(outcomes).toEqual(['dead', 'failed'])
   })
+
+  it('a person Docs does not know is tried again: user.created may make her account meanwhile', async () => {
+    const outcomes: string[] = []
+    const router = createRouter(
+      {
+        [CREATED]: async () => {
+          throw new DocsError(401, 'GET /x: 401 {"detail":"Unknown user."}', 'unknown_user', true)
+        }
+      },
+      silentLogger,
+      (_type, outcome) => void outcomes.push(outcome)
+    )
+    await expect(router.handle(event('e1'), activity(CREATED))).rejects.not.toBeInstanceOf(DeadLetterError)
+    expect(outcomes).toEqual(['failed'])
+  })
 })

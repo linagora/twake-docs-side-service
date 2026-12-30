@@ -205,6 +205,14 @@ describe('a forged pointer does not give a drive a document it cannot read (B1)'
     }
   })
 
+  it('a copy by a person Docs does not know yet stays where it is, its message tried again', async () => {
+    const t = setup()
+    t.docs.addDoc('MINE', 'Mine', { accesses: { alice: 'owner' } })
+    const copied = { id: 'c5', instance: 'newcomer.example.net', name: 'Mine (copie).docs-note', metadata: { externalId: 'MINE', externalCopyOf: 'o' }, actor: { sub: 'newcomer' }, written_by: 'drive', updated_at: at(1) }
+    await expect(t.emit(DRIVE.fileCopied, copied)).rejects.toMatchObject({ status: 401, reason: 'unknown_user' })
+    expect(t.stack.sent).toEqual([])
+  })
+
   it('the client reads a refusal of Docs as no access, no document, or nobody to act for, and anything else as it came', async () => {
     const client = (status: number, body: string) => createDocsClient({ baseUrl: 'http://docs', token: 't', fetch: (async () => new Response(body, { status })) as typeof globalThis.fetch })
     const read = (status: number, body: string) => client(status, body).getDocument({ sub: 'alice', instance: ALICE }, 'D').catch((err: DocsError) => [err.status, err.reason ?? null])
