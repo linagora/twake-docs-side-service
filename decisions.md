@@ -116,3 +116,10 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Decided by: an agent session (Claude Code), 2026-12-30, to be confirmed by Crash-- (CTO)
 - Why: the stack applies nothing of such a list ([`MaxWanted`](https://github.com/linagora/cozy-stack/blob/76534ee6b3731153091e3fe3364e77db2d36572a/model/pointer/command.go#L59)), so the pointers of that person were no longer repaired while the pass reported no failure. The pointer ADR of the stack asks to skip that `sync` and report it ([ADR 012](https://github.com/linagora/cozy-stack/blob/bedf29c45f882a346f0c1091f069f65031336ee5/docs/adr/012-adr-external-document-pointers.md?plain=1#L288)).
 - Scope: on an event the log line is the only report. The pointers of that person stay as they are.
+
+## 2026-12-30, [Infra] A replica runs no resynchronisation unless asked
+
+- Decision: `RESYNC_START_DELAY_SECONDS` is 0 by default, so a replica runs no pass. The night pass is the scheduled job with `RESYNC_ONCE=true`.
+- Decided by: an agent session (Claude Code), 2026-12-30, to be confirmed by Crash-- (CTO)
+- Why: with the default of 60, every replica ran a full pass a minute after it started, then every 24 hours, so each deployment and each extra replica added a pass. The pointer ADR of the stack asks for one pass, as a scheduled job ([ADR 012](https://github.com/linagora/cozy-stack/blob/bedf29c45f882a346f0c1091f069f65031336ee5/docs/adr/012-adr-external-document-pointers.md?plain=1#L133)).
+- Scope: a lone replica without a scheduler sets `RESYNC_START_DELAY_SECONDS=60`. A deployment that relied on the default and has no scheduled job has no night pass until it sets one of the two.

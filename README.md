@@ -19,14 +19,15 @@ Optional, with their defaults in `src/config.ts`:
 - `RABBITMQ_PREFETCH` (4), `BATCH_SIZE` (199; 200 is accepted and used as 199)
 - `APP_SLUG`, `POINTER_SUFFIX`, `POINTER_MIME`, `POINTER_FOLDER`
 - `LANGUAGE_MAP_OVERRIDES`: JSON
-- `RESYNC_START_DELAY_SECONDS` (60), `RESYNC_INTERVAL_SECONDS` (86400)
+- `RESYNC_START_DELAY_SECONDS` (0, no pass), `RESYNC_INTERVAL_SECONDS` (86400)
 - `RESYNC_ONCE`: `true` runs one resynchronisation and exits (see below)
 - `LOG_LEVEL`, `HEALTH_PORT`
 
 ## Replicas
 
 - Any number of replicas can run: the writes are guarded by dates in Docs and in the stack.
-- Each replica runs the resynchronisation at start and every night. With several replicas, set `RESYNC_START_DELAY_SECONDS=0` and `RESYNC_INTERVAL_SECONDS=0` on them, and run the night pass as a scheduled job with `RESYNC_ONCE=true`.
+- The replicas run no resynchronisation: the night pass is a scheduled job with `RESYNC_ONCE=true`, so it runs once whatever their number.
+- A lone replica without a scheduler sets `RESYNC_START_DELAY_SECONDS=60`: it runs a pass a minute after it starts, then every `RESYNC_INTERVAL_SECONDS`.
 
 ## One resynchronisation
 

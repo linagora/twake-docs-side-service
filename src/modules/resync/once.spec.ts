@@ -41,9 +41,10 @@ describe('the resynchronisation of a scheduled job', () => {
     expect(timers()).toBe(before)
   })
 
-  it('is off unless asked, and the replicas can turn their own off', () => {
+  it('is off unless asked, and a replica runs no pass of its own unless asked', () => {
     expect(loadConfig(env).RESYNC_ONCE).toBe(false)
     expect(loadConfig({ ...env, RESYNC_ONCE: 'true' }).RESYNC_ONCE).toBe(true)
-    expect(loadConfig({ ...env, RESYNC_START_DELAY_SECONDS: '0' }).RESYNC_START_DELAY_SECONDS).toBe(0)
+    expect(loadConfig(env).RESYNC_START_DELAY_SECONDS).toBe(0)
+    expect(loadConfig({ ...env, RESYNC_START_DELAY_SECONDS: '60' }).RESYNC_START_DELAY_SECONDS).toBe(60)
   })
 })

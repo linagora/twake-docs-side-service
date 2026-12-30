@@ -41,13 +41,15 @@ const schema = z.object({
   /** Workplace language codes to Docs ones, JSON object, over the defaults */
   LANGUAGE_MAP_OVERRIDES: z.string().default('{}'),
 
-  /** The resynchronisation runs this long after startup, then at this interval; 0 disables it */
-  RESYNC_START_DELAY_SECONDS: z.coerce.number().int().nonnegative().default(60),
+  /**
+   * The resynchronisation runs this long after startup, then at this interval; 0 disables it. Off by default: every
+   * replica would run its own pass, the night pass belongs to a scheduled job (RESYNC_ONCE)
+   */
+  RESYNC_START_DELAY_SECONDS: z.coerce.number().int().nonnegative().default(0),
   RESYNC_INTERVAL_SECONDS: z.coerce.number().int().nonnegative().default(24 * 3600),
   /**
    * Run one resynchronisation, then exit, without consuming events: the job of
-   * a scheduler, so that it runs once whatever the number of replicas (which
-   * then set RESYNC_START_DELAY_SECONDS to 0)
+   * a scheduler, so that it runs once whatever the number of replicas
    */
   RESYNC_ONCE: z
     .enum(['true', 'false'])
