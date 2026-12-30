@@ -50,7 +50,7 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 
 - Decision: the member events and the state of a drive name a member by the host of their instance, with their e-mail when there is one; a member without an e-mail is no longer skipped. The full list has one member per e-mail, or per instance without an e-mail.
 - Decided by: Crash-- (CTO), [linagora/cozy-stack#5754](https://github.com/linagora/cozy-stack/pull/5754#issuecomment-8163047182)
-- Why: a member invited by their Twake address alone has no e-mail, and the e-mail of an invitation may no longer be theirs.
+- Why: a member invited by their Twake address alone has no e-mail, and an e-mail is unique (Crash-- (CTO), 2026-12-30): told on another instance, it is the same person, who changed instance.
 - Scope: the member events and the drive state read by the side service.
 
 ## 2026-12-29, [Architecture] The double message of a creation from Drive is fixed at its source
