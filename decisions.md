@@ -46,6 +46,13 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Why: the stack (linagora/cozy-stack#5747 to #5750) applies a command only when its user-id is one of `pointers.senders`, and the broker refuses a user-id that is not the connected user. A command without one went to the dead letter queue.
 - Scope: that user must be listed in `pointers.senders` of the stack. A replayed message gets the user of the replaying connection, not the one of the first message.
 
+## 2026-12-26, [Product] A pointer taken out of a drive that does not hold its document stays where the person put it
+
+- Decision: when Docs refuses a move out of a drive that does not hold the document, the pointer arrives in a personal space, and the one person of the document there is tied by Docs to that instance (or to none) and has the document as an entry point, the service keeps the file where it is: an `ensure` of that `fileId` gives it her name and role. Otherwise it removes the file as before (then brings the people there in step), and for nobody of the document there it goes to the trash.
+- Decided by: an agent session (Claude Code), 2026-12-26, to be confirmed by Crash-- (CTO), from the QA of linagora/cozy-stack#5762 (a pointer moved back to a folder of the person ended in the folder of the app).
+- Why: the folder is the choice of the person.
+- Scope: `drive.file.moved`, a move refused from a drive that does not hold the document, arriving out of any drive. A move into another drive is unchanged. When the person already has another personal pointer of the document, both stay until her next personal sync, which keeps one.
+
 ## 2026-12-29, [Architecture] The double message of a creation from Drive is fixed at its source
 
 - Decision: the double message of a creation from Drive is fixed at its source. The repair in the stack stays, as a safety net.
