@@ -155,6 +155,8 @@ export const createDocsClient = (options: {
         throw err
       }
     },
+    changeEmail: (change) =>
+      call('POST', admin('/users/email/'), { previous_email: change.previousEmail, email: change.email, as_of: change.asOf }),
 
     async getDocument(person, id): Promise<DocSummary> {
       let d: ApiDocument

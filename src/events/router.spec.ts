@@ -127,4 +127,19 @@ describe('router', () => {
     await expect(router.handle(event('e1'), activity(CREATED))).rejects.not.toBeInstanceOf(DeadLetterError)
     expect(outcomes).toEqual(['failed'])
   })
+
+  it('a handler that sends its event to the dead letter queue is told as dead', async () => {
+    const outcomes: string[] = []
+    const router = createRouter(
+      {
+        [CREATED]: async () => {
+          throw new DeadLetterError('two accounts')
+        }
+      },
+      silentLogger,
+      (_type, outcome) => void outcomes.push(outcome)
+    )
+    await expect(router.handle(event('e1'), activity(CREATED))).rejects.toBeInstanceOf(DeadLetterError)
+    expect(outcomes).toEqual(['dead'])
+  })
 })

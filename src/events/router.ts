@@ -53,6 +53,10 @@ export const createRouter = (
         onOutcome(event.type, 'dead')
         throw new DeadLetterError(err.message, { cause: err })
       }
+      if (err instanceof DeadLetterError) {
+        onOutcome(event.type, 'dead')
+        throw err
+      }
       onOutcome(event.type, 'failed')
       throw err
     }

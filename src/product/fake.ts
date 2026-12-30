@@ -353,6 +353,25 @@ export class FakeDocs implements Docs {
     return { applied: true }
   }
 
+  // shortcut: keeps no table of changes, so a later list naming the former e-mail is not followed; enough for the handler
+  async changeEmail(change: { previousEmail: string; email: string; asOf: string }) {
+    this.calls.push(`email:${change.previousEmail}>${change.email}`)
+    const [from, to] = [change.previousEmail.toLowerCase(), change.email.toLowerCase()]
+    if (from === to) return { changed: false, documents: [] }
+    const holders = [...this.people.values()].filter((p) => [from, to].includes(p.email.toLowerCase()))
+    if (holders.length > 1) throw new DocsError(409, 'Two accounts hold the e-mails of this person.', undefined, true)
+    for (const p of holders) p.email = to
+    const documents: MembersReport[] = []
+    for (const g of this.grantsById.values()) {
+      const row = g.members.get(from)
+      if (!row) continue
+      g.members.delete(from)
+      g.members.set(to, { ...row, email: to })
+      documents.push(this.recompute(g.document_id))
+    }
+    return { changed: true, documents }
+  }
+
   async getDocument(person: OnBehalf, id: string) {
     // As Docs: the instance, when given, names the person, whatever the sub of the stack. The errors are those of the client
     const found = person.instance ? this.ownerOf(person.instance) : person.sub

@@ -39,6 +39,7 @@ export const DRIVE = {
 export const PLATFORM = {
   userCreated: 'user.created',
   settingsUpdated: 'user.settings.updated',
+  memberUpdated: 'b2b.member.updated',
   groupCreated: 'b2b.group.created',
   groupUpdated: 'b2b.group.updated',
   groupDeleted: 'b2b.group.deleted',
@@ -57,5 +58,6 @@ export const bindings: Binding[] = [
   ...Object.values(DRIVE).map((routingKey) => ({ exchange: 'activity', routingKey })),
   { exchange: 'auth', routingKey: PLATFORM.userCreated },
   { exchange: 'settings', routingKey: PLATFORM.settingsUpdated },
-  { exchange: 'b2b', routingKey: 'b2b.group.#' }
+  { exchange: 'b2b', routingKey: 'b2b.group.#' },
+  { exchange: 'b2b', routingKey: PLATFORM.memberUpdated }
 ]

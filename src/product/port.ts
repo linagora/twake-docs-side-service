@@ -154,6 +154,8 @@ export interface Docs {
   deleteGrant(docId: string, grantId: string): Promise<void>
   ensureUser(user: { sub: string; email: string; workplaceFqdn?: string; organizationId?: string }): Promise<{ id: string; created: boolean }>
   putUserSettings(settings: { email: string; language?: string | null; timezone?: string | null; updatedAt?: string }): Promise<{ applied: boolean }>
+  /** Admin: a person's e-mail changed in the directory; a 409 when two accounts hold the e-mails of this person */
+  changeEmail(change: { previousEmail: string; email: string; asOf: string }): Promise<{ changed: boolean; documents: MembersReport[] }>
 
   /** On behalf of a person: Docs finds her by her instance when given, as the sub of the stack may not be its own */
   getDocument(person: OnBehalf, id: string): Promise<DocSummary>
