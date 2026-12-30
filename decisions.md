@@ -46,6 +46,13 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Why: the stack (linagora/cozy-stack#5747 to #5750) applies a command only when its user-id is one of `pointers.senders`, and the broker refuses a user-id that is not the connected user. A command without one went to the dead letter queue.
 - Scope: that user must be listed in `pointers.senders` of the stack. A replayed message gets the user of the replaying connection, not the one of the first message.
 
+## 2026-12-28, [Architecture] A member of a drive is recognised by their instance, then by their e-mail
+
+- Decision: the member events and the state of a drive name a member by the host of their instance, with their e-mail when there is one; a member without an e-mail is no longer skipped. The full list has one member per e-mail, or per instance without an e-mail.
+- Decided by: Crash-- (CTO), [linagora/cozy-stack#5754](https://github.com/linagora/cozy-stack/pull/5754#issuecomment-8163047182)
+- Why: a member invited by their Twake address alone has no e-mail, and an e-mail is unique (Crash-- (CTO), 2026-12-30): told on another instance, it is the same person, who changed instance.
+- Scope: the member events and the drive state read by the side service.
+
 ## 2026-12-29, [Architecture] The double message of a creation from Drive is fixed at its source
 
 - Decision: the double message of a creation from Drive is fixed at its source. The repair in the stack stays, as a safety net.

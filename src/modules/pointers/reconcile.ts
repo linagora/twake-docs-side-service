@@ -86,19 +86,21 @@ export const createPointers = (deps: {
   }
 
   const reconcile = async (people: Who[], within?: string) => {
-    // Docs knows a person by sub or by e-mail: the members of a drive come by e-mail
+    // Docs knows a person by sub or by e-mail. The owner of an instance, and a member of a drive invited without
+    // an e-mail, are named by the instance
+    const named = (who: Who) => !!who.owner || (!who.sub && !who.email)
     const byKey = new Map<string, Who>()
     for (const who of people) {
-      const key = who.owner ? who.instance : who.sub || who.email?.toLowerCase()
+      const key = named(who) ? who.instance : who.sub || who.email?.toLowerCase()
       if (key && !byKey.has(key)) byKey.set(key, who)
     }
     for (const group of chunk([...byKey.entries()], options.batchSize)) {
-      const keys = group.filter(([, who]) => !who.owner).map(([key]) => key)
-      const owners = group.filter(([, who]) => who.owner).map(([key]) => key)
+      const keys = group.filter(([, who]) => !named(who)).map(([key]) => key)
+      const instanceKeys = group.filter(([, who]) => named(who)).map(([key]) => key)
       /** Null when the document asked is gone: nothing to do under it, the pointers left go with the sync of the person or the night */
       const read = async () => {
         try {
-          return await docs.entryPoints(keys, within, owners)
+          return await docs.entryPoints(keys, within, instanceKeys)
         } catch (err) {
           if (within && err instanceof DocsError && err.status === 404 && err.json) {
             logger.debug({ within }, 'the document is gone: nothing to bring in step under it')

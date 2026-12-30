@@ -14,7 +14,7 @@ import type { Pointers, Who } from '../pointers/reconcile.ts'
 export const groupDocId = (orgId: string, externalId: string): string =>
   'b2b-group-' + createHash('sha256').update(`${orgId.trim()}\0${externalId.trim()}`).digest('hex').slice(0, 32)
 
-export const hostOf = (instance: string): string => instance.replace(/^https?:\/\//, '').replace(/\/$/, '')
+export const hostOf = (instance: string): string => instance.replace(/^https?:\/\//, '').replace(/\/$/, '').toLowerCase()
 
 const who = (p: Person): Who => ({ sub: p.sub, email: p.email, instance: p.workplace_fqdn ?? null })
 
@@ -34,14 +34,16 @@ export const driveMemberList = z.array(z.union([stateMember, notYetMember])).tra
 
 /** The members of a drive Docs gives the documents of the drive to: the owner too, she sees them there */
 export const docsMembersOf = (members: StateMember[]): Member[] => {
-  const byEmail = new Map<string, Member>()
+  const byKey = new Map<string, Member>()
   for (const m of members) {
-    if ((m.status !== 'ready' && m.status !== 'owner') || !m.email) continue
-    const member = { email: m.email.toLowerCase(), workplace_fqdn: hostOf(m.member), read_only: m.read_only ?? false }
-    // Docs keeps one member per e-mail in a grant: two entries of one person keep the write, whatever their order
-    if (!byEmail.has(member.email) || !member.read_only) byEmail.set(member.email, member)
+    if (m.status !== 'ready' && m.status !== 'owner') continue
+    const email = m.email?.toLowerCase()
+    const member: Member = { ...(email ? { email } : {}), workplace_fqdn: hostOf(m.member), read_only: m.read_only ?? false }
+    // One member per e-mail, or per instance without one: two entries of one person keep the write, whatever their order
+    const key = email || `instance:${member.workplace_fqdn}`
+    if (!byKey.has(key) || !member.read_only) byKey.set(key, member)
   }
-  return [...byEmail.values()]
+  return [...byKey.values()]
 }
 
 export const membersWho = (members: Member[]): Who[] => members.map((m) => ({ sub: null, email: m.email, instance: m.workplace_fqdn }))
@@ -116,7 +118,9 @@ export const createGrants = (deps: { docs: Docs; stack: Stack; directory: Direct
     for (const report of reports) {
       const changed = touched([report])
       const emails = new Set(changed.map((p) => p.email?.toLowerCase()))
-      await pointers.reconcile([...changed, ...people.filter((p) => !emails.has(p.email!))], report.document_id)
+      // A member without an e-mail is matched by their instance: the report names them with the e-mail of their account
+      const hosts = new Set(changed.map((p) => hostOf(p.instance ?? '')))
+      await pointers.reconcile([...changed, ...people.filter((p) => (p.email ? !emails.has(p.email) : !hosts.has(hostOf(p.instance!))))], report.document_id)
     }
   }
 
