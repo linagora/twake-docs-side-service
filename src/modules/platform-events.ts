@@ -6,7 +6,7 @@ import { DRIVE, PLATFORM } from '../events/topology.ts'
 import type { Docs, Member } from '../product/port.ts'
 import { DocsError } from '../product/port.ts'
 import { parse } from './docs-events.ts'
-import { driveMemberList, groupDocId, hostOf, touched, type Grants } from './grants/grants.ts'
+import { driveMemberList, groupDocId, hostOf, stateMember, touched, type Grants } from './grants/grants.ts'
 import type { Pointers, Who } from './pointers/reconcile.ts'
 import { buildLanguageMapper } from './settings/language.ts'
 
@@ -52,7 +52,11 @@ const driveMember = z.object({
 const driveState = z.object({
   sharing_id: z.string().min(1),
   members: driveMemberList,
-  at: z.string().min(1)
+  at: z.string().min(1),
+  ended: z.boolean().optional(),
+  org_drive: z.boolean().optional(),
+  // Beside the empty members of an ended drive of a person
+  owner: stateMember.optional()
 })
 
 /** A time of the event, for the guards of Docs: the platform gives seconds or a date. */

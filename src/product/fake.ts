@@ -242,7 +242,7 @@ export class FakeDocs implements Docs {
     return this.recompute(g.document_id)
   }
 
-  async putSourceMembers(source: { kind: string; id: string }, members: Member[], asOf: string) {
+  async putSourceMembers(source: { kind: string; id: string }, members: Member[], asOf: string, owner?: Member) {
     this.calls.push(`putSourceMembers:${source.id}:${members.map((m) => m.email).join(',')}`)
     const reports: MembersReport[] = []
     for (const g of this.grantsById.values()) {
@@ -262,6 +262,11 @@ export class FakeDocs implements Docs {
         g.membersAsOf = asOf
         continue
       }
+      // As the product: the list that takes the owner off makes what the grant gave her her own
+      const row = owner && g.members.get(owner.email)
+      const sub = row && !row.removed ? this.subOf(owner!.email) : null
+      const access = sub ? this.docs.get(g.document_id)!.accesses.get(sub) : undefined
+      if (access) access.managed = false
       reports.push(await this.putGrantMembers(g.id, members, asOf))
     }
     return reports

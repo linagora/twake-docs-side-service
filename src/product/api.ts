@@ -96,12 +96,13 @@ export const createDocsClient = (options: {
     users: () => all<Person>(admin('/users/?page_size=200')),
     putGrantMembers: async (grantId, members, asOf) =>
       call<MembersReport>('PUT', admin(`/grants/${segment(grantId)}/members/`), { members, as_of: asOf }),
-    async putSourceMembers(source, members, asOf) {
+    async putSourceMembers(source, members, asOf, owner) {
       const { documents } = await call<{ documents: MembersReport[] }>('PUT', admin('/grants/members/'), {
         source_kind: source.kind,
         source_id: source.id,
         members,
-        as_of: asOf
+        as_of: asOf,
+        owner
       })
       return documents
     },

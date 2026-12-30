@@ -95,3 +95,10 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Why: a person in 20 shared drives got the same full list 21 times in one night, and a full list read before a copy existed could destroy the file of that copy. A pass over every document of the drive on each state costs the stack far more: 144 messages for one new document among 142, where one is enough.
 - Scope: a state that changes no document sends nothing. A move without `drive_members` into a drive whose members Docs already knows gives a grant no state reports: a member who had a personal pointer of that document keeps it until the night pass, which still sends one full `sync` per person.
 - Limit: Docs reports a list delivered again with the same date. When a later state is handled before that delivery, the earlier list is not reported again, and a run stopped before its commands left is caught up by the night pass.
+
+## 2026-12-30, [Architecture] The owner named by an ended drive is given apart from its members
+
+- Decision: the ended state of a drive of a person lists no member and names the owner in `owner`. The side service gives her to Docs apart from the empty list, so that Docs keeps her access as one of her own, then brings her pointers in step. An `owner` outside an ended drive of a person is ignored.
+- Decided by: an agent session (Claude Code), 2026-12-30, to be confirmed by Crash-- (CTO)
+- Why: listed as a member, the owner would still hold the documents through the drive, and the sync of her pointers would remove them.
+- Scope: `sharing.drive.state`. A stack without `owner` empties the list as before. Docs must accept `owner` on the source members route.
