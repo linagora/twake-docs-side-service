@@ -17,6 +17,9 @@ export const chunk = <T>(items: T[], size: number): T[][] => {
 /** The most `wanted` entries of the sync items one message carries */
 export const MAX_WANTED = 5000
 
+/** The most `wanted` entries the stack takes in one sync: it applies nothing of a longer one */
+export const MAX_SYNC_WANTED = 10_000
+
 /** The move back to another instance, right after the remove of the same document: the stack takes the remove only with its move back. */
 type Op = { op: string; externalId?: string; dirId?: string; fileId?: string }
 export const pairedWithRemove = (item: Op, previous: Op | undefined) =>

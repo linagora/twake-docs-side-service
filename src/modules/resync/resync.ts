@@ -56,7 +56,7 @@ export const createResync = (deps: { docs: Docs; pointers: Pointers; grants: Gra
       // A batch that fails does not stop the others
       for (const batch of chunk(people, batchSize)) {
         try {
-          await pointers.reconcile(batch.map((p) => ({ sub: p.sub, email: p.email, instance: p.workplace_fqdn ?? null })))
+          failures += await pointers.reconcile(batch.map((p) => ({ sub: p.sub, email: p.email, instance: p.workplace_fqdn ?? null })))
         } catch (err) {
           failures++
           logger.warn({ people: batch.length, err: (err as Error).message }, 'resync: pointers failed')

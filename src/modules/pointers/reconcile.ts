@@ -3,7 +3,7 @@ import type { Logger } from 'pino'
 import type { Directory } from '../../directory/directory.ts'
 import type { Docs, EntryPoints } from '../../product/port.ts'
 import { DocsError } from '../../product/port.ts'
-import { chunk, pairedWithRemove } from '../../stack/commands.ts'
+import { chunk, MAX_SYNC_WANTED, pairedWithRemove } from '../../stack/commands.ts'
 import type { PointerItem, Stack, StackItem, SyncItem, WantedPointer } from '../../stack/port.ts'
 
 export interface PointerOptions {
@@ -54,9 +54,9 @@ export interface Pointers {
    * Brings the personal pointers of people to their entry points in Docs.
    * Within the tree of a document, only that tree is written; without it, one
    * sync per person tells the stack the pointers they are to hold, and it
-   * removes the others.
+   * removes the others. Resolves to the number of syncs left out, longer than the stack takes.
    */
-  reconcile(people: Who[], within?: string): Promise<void>
+  reconcile(people: Who[], within?: string): Promise<number>
   /** The commands of a gesture carry its date as `asOf`, the sending time otherwise */
   send(items: Command[], asOf?: string): Promise<void>
 }
@@ -86,6 +86,7 @@ export const createPointers = (deps: {
   }
 
   const reconcile = async (people: Who[], within?: string) => {
+    let leftOut = 0
     // Docs knows a person by sub or by e-mail: the members of a drive come by e-mail
     const byKey = new Map<string, Who>()
     for (const who of people) {
@@ -160,16 +161,23 @@ export const createPointers = (deps: {
       }
 
       const first = await read()
-      if (!first) return
+      if (!first) return leftOut
       let items = await compute(first)
       // A removal published after the slow part must not be overtaken by an older ensure: the entry points are
       // read again right before publishing, and every command carries the time just before that last read
       const asOf = new Date().toISOString()
       const fresh = await read()
-      if (!fresh) return
+      if (!fresh) return leftOut
       if (JSON.stringify(fresh) !== JSON.stringify(first)) items = await compute(fresh)
-      await send(items, asOf)
+      const sendable = items.filter((it) => {
+        if (it.op !== 'sync' || it.wanted.length <= MAX_SYNC_WANTED) return true
+        leftOut++
+        logger.error({ instance: it.instance, wanted: it.wanted.length, max: MAX_SYNC_WANTED }, 'list too long for the stack: sync not sent')
+        return false
+      })
+      await send(sendable, asOf)
     }
+    return leftOut
   }
 
   return { reconcile, send }
