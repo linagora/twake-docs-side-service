@@ -205,6 +205,24 @@ describe('a forged pointer does not give a drive a document it cannot read (B1)'
     }
   })
 
+  it('a copy of a document the person reads by its link alone is made for her, not trashed', async () => {
+    const t = setup()
+    t.docs.addDoc('OPEN', 'Open', { accesses: { bob: 'owner' }, link: true })
+    await t.emit(DRIVE.fileCopied, { id: 'c6', instance: ALICE, name: 'Open (copie).docs-note', metadata: { externalId: 'OPEN', externalCopyOf: 'o' }, actor: { sub: 'alice' }, written_by: 'drive', updated_at: at(1) })
+    expect(t.stack.sent.some((it) => it.op === 'trash' || it.op === 'remove')).toBe(false)
+    expect([...t.docs.docs.keys()].filter((id) => id.startsWith('OPEN-copy'))).toHaveLength(1)
+  })
+
+  it('a copy read by its link alone gives the members of a shared drive no access', async () => {
+    const t = setup()
+    t.docs.addDoc('OPEN', 'Open', { accesses: { bob: 'owner' }, link: true })
+    await t.emit(DRIVE.fileCopied, { id: 'c7', instance: ALICE, name: 'Open (copie).docs-note', metadata: { externalId: 'OPEN', externalCopyOf: 'o' }, actor: { sub: 'alice' }, drive_id: 'team', drive_name: 'Team', written_by: 'drive', updated_at: at(1) })
+    const copy = [...t.docs.docs.keys()].find((id) => id.startsWith('OPEN-copy'))!
+    expect(copy).toBeDefined()
+    expect(t.stack.sent.some((it) => it.op === 'trash' || it.op === 'remove')).toBe(false)
+    expect(grantsOf(t, copy)).toEqual([])
+  })
+
   it('a copy by a person Docs does not know yet stays where it is, its message tried again', async () => {
     const t = setup()
     t.docs.addDoc('MINE', 'Mine', { accesses: { alice: 'owner' } })
@@ -1140,6 +1158,13 @@ describe('a gesture of the owner names her instance (dev, 10/12)', () => {
     await t.emit(DRIVE.fileCreated, { id: 'u', instance: ALICE, name: 'D.docs-note', metadata: { externalId: 'D' }, actor: renamed, written_by: 'drive', updated_at: at(1) })
     expect(read).toHaveBeenCalledWith([], 'D', [ALICE])
     expect(t.stack.sent).toContainEqual(expect.objectContaining({ op: 'ensure', instance: ALICE, externalId: 'D' }))
+  })
+
+  it('a pointer uploaded by hand to a document its owner reads by its link alone is left as it is', async () => {
+    const t = setup()
+    t.docs.addDoc('OPEN', 'Open', { accesses: { bob: 'owner' }, link: true })
+    await t.emit(DRIVE.fileCreated, { id: 'u', instance: ALICE, name: 'Open.docs-note', metadata: { externalId: 'OPEN' }, actor: { sub: owner.sub }, written_by: 'drive', updated_at: at(1) })
+    expect(t.stack.sent).toEqual([])
   })
 
   it('the client asks the entry points of an instance apart from the people', async () => {

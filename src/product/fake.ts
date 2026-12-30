@@ -12,6 +12,8 @@ interface FakeDoc {
   parentId: string | null
   deleted: boolean
   accesses: Map<string, FakeAccess>
+  /** Open to its link: read with no role */
+  link: boolean
 }
 
 interface FakeMember extends Member {
@@ -45,10 +47,10 @@ export class FakeDocs implements Docs {
     this.people.set(sub, { email, workplace_fqdn: workplaceFqdn })
   }
 
-  addDoc(id: string, title: string, options: { parent?: string; accesses?: Record<string, Role> } = {}) {
+  addDoc(id: string, title: string, options: { parent?: string; accesses?: Record<string, Role>; link?: boolean } = {}) {
     const accesses = new Map<string, FakeAccess>()
     for (const [sub, role] of Object.entries(options.accesses ?? {})) accesses.set(sub, { role, managed: false })
-    this.docs.set(id, { id, title, parentId: options.parent ?? null, deleted: false, accesses })
+    this.docs.set(id, { id, title, parentId: options.parent ?? null, deleted: false, accesses, link: options.link ?? false })
   }
 
   addGrant(docId: string, grant: Partial<Grant> & { source_kind: string; source_id: string; role: Role }): string {
@@ -354,7 +356,8 @@ export class FakeDocs implements Docs {
     const doc = this.docs.get(id)
     if (!doc) throw new DocsError(404, 'no_document', 'no_document', true)
     const role = this.roleOf(id, sub)
-    if (!role) throw new DocsError(403, 'no_access', 'no_access', true)
+    // As Docs: a document open to its link is read with no role
+    if (!role && !doc.link) throw new DocsError(403, 'no_access', 'no_access', true)
     return { id, title: doc.title, userRole: role, deleted: this.isDeleted(id) }
   }
 

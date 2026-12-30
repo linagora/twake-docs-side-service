@@ -2,7 +2,7 @@ import { z } from 'zod'
 import type { Logger } from 'pino'
 import { DRIVE } from '../events/topology.ts'
 import type { Handler } from '../events/router.ts'
-import type { Docs, DriveGrant, Gesture, GestureResult, OnBehalf } from '../product/port.ts'
+import type { Docs, DriveGrant, Gesture, GestureResult, OnBehalf, Role } from '../product/port.ts'
 import { DocsError } from '../product/port.ts'
 import { documentOf, parse } from './docs-events.ts'
 import { docsMembersOf, driveMemberList, hostOf } from './grants/grants.ts'
@@ -110,9 +110,10 @@ export const driveRoutes = (deps: {
   /** The owner of an instance as Docs finds her: by her instance, as the sub of the stack is not the one of Docs */
   const ownerOn = (actor: NonNullable<FileData['actor']>, instance: string): OnBehalf => ({ sub: actor.sub, instance })
 
-  const roleOf = async (person: OnBehalf, docId: string) => {
+  /** Her role on the document, `link` when Docs lets her read it with none (a document open to its link), else null */
+  const roleOf = async (person: OnBehalf, docId: string): Promise<Role | 'link' | null> => {
     try {
-      return (await docs.getDocument(person, docId)).userRole
+      return (await docs.getDocument(person, docId)).userRole ?? 'link'
     } catch (err) {
       // Only a certain refusal of Docs counts: any other answer (a wrong token, a route it does not have) is tried again
       if (err instanceof DocsError && ((err.status === 403 && err.reason === 'no_access') || (err.status === 404 && err.reason === 'no_document'))) return null
@@ -170,16 +171,20 @@ export const driveRoutes = (deps: {
    * the drive gets a grant on the copy, only when the person who did the gesture reads the document, or the drive of
    * the file already holds a grant on it (the rule of the organizations, and of a member Docs does not know yet).
    * The stack names as `actor` the owner of the instance, and as `author` the member of her drive who wrote: the
-   * author's right counts. Docs knows her by e-mail, in the people of the document.
+   * author's right counts. Docs knows her by e-mail, in the people of the document. A person who reads it by its
+   * link alone gets a copy for herself (`alone`): her reading gives nobody else a right, so the drive gets no grant.
    */
-  const mayGrant = async (f: FileEvent, externalId: string, viaDrive: string | null): Promise<boolean> => {
-    if (f.nobody || unnamed(f)) return false
+  const mayGrant = async (f: FileEvent, externalId: string, viaDrive: string | null): Promise<'drive' | 'alone' | null> => {
+    if (f.nobody || unnamed(f)) return null
+    let role: Role | 'link' | null = null
     if (f.author) {
       const email = f.author.email!.toLowerCase()
       const info = await documentOf(docs, externalId)
-      if (info && [...info.owners, ...info.accessors].some((p) => p.email?.toLowerCase() === email)) return true
-    } else if (f.actor && (await roleOf(ownerOn(f.actor, f.actorInstance), externalId)) !== null) return true
-    return driveHolds(externalId, viaDrive)
+      if (info && [...info.owners, ...info.accessors].some((p) => p.email?.toLowerCase() === email)) return 'drive'
+    } else if (f.actor) role = await roleOf(ownerOn(f.actor, f.actorInstance), externalId)
+    if (role && role !== 'link') return 'drive'
+    if (await driveHolds(externalId, viaDrive)) return 'drive'
+    return role === 'link' ? 'alone' : null
   }
 
   /** Who a copy is made for: the one who copied, else an owner of the source (an organization instance has no actor). */
@@ -195,7 +200,8 @@ export const driveRoutes = (deps: {
    * then goes, it would open the original.
    */
   const takeCopy = async (f: FileEvent, externalId: string, key: string, viaDrive: string | null): Promise<string | null> => {
-    if (!(await mayGrant(f, externalId, viaDrive))) {
+    const may = await mayGrant(f, externalId, viaDrive)
+    if (!may) {
       // In the trash, not destroyed: the person can take it out if it was a mistake
       logger.warn({ fileId: f.id, externalId }, 'a copy of a document nobody here may read: the file goes to the trash')
       await pointers.send([{ op: 'trash', instance: f.instance, externalId, fileId: f.id }])
@@ -246,7 +252,8 @@ export const driveRoutes = (deps: {
     }
     await pointers.send([{ op: 'ensure', instance: f.instance, externalId: copy.id, fileId: f.id, name: pointerName(title, options.suffix), role: 'owner', onlyIfExists: true }], f.updated_at)
     // Writing a file that exists emits no file.created: the drive gets its grant here (C2)
-    if (f.drive_id) await docs.poseDriveGrant(copy.id, { copyKey: key }, f.updated_at, driveOf(f.instance, f.drive_id, f.drive_name))
+    if (f.drive_id && may === 'alone') logger.warn({ fileId: f.id, externalId, copy: copy.id, drive: f.drive_id }, 'a copy of a document read by its link alone: no grant for the drive')
+    else if (f.drive_id) await docs.poseDriveGrant(copy.id, { copyKey: key }, f.updated_at, driveOf(f.instance, f.drive_id, f.drive_name))
     return copy.id
   }
 
@@ -285,7 +292,10 @@ export const driveRoutes = (deps: {
       }
       // Written by hand (an upload with the metadata): kept if its owner may read the document
       if (!f.actor) return
-      if (await roleOf(ownerOn(f.actor, f.instance), externalId)) await pointers.reconcile([{ sub: null, instance: f.instance, owner: true }], externalId)
+      const role = await roleOf(ownerOn(f.actor, f.instance), externalId)
+      // Read by its link alone, the document may not be one of her entry points: brought in step, the file would go
+      if (role === 'link') return
+      if (role) await pointers.reconcile([{ sub: null, instance: f.instance, owner: true }], externalId)
       else logger.warn({ fileId: f.id, externalId }, 'a pointer to a document the person cannot read')
     },
     // A copy in Drive is a new document, owned by the one who copies (M5, M6)
