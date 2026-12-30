@@ -516,7 +516,7 @@ describe('the rules the first suite did not check', () => {
   })
 
   // S14, S16 (acceptance of 01/12): a drive of 142 documents took 35 s per state, one call and one reconcile per document
-  it('the state of a drive is one call to Docs, and brings in step only the documents whose members change', async () => {
+  it('the state of a drive is one call to Docs, and brings its members in step only within the documents it reports', async () => {
     const t = setup()
     for (const id of ['A', 'B', 'C']) {
       t.docs.addDoc(id, id, { accesses: { alice: 'owner' } })
@@ -531,12 +531,17 @@ describe('the rules the first suite did not check', () => {
     t.docs.addDoc('D', 'D', { accesses: { alice: 'owner' } })
     t.docs.addGrant('D', { source_kind: 'shared_drive', source_id: 'team', owner_instance: ACME, role: 'editor' })
     const calls = t.docs.calls.length
+    const sent = t.stack.sent.length
     await t.emit(DRIVE.driveState, { ...state, at: at(6) })
     const reads = t.docs.calls.slice(calls).filter((c) => c.startsWith('entryPoints:'))
-    // Within a document: only the new one; then one sync of the members of the drive, whatever the reports (S2)
-    expect(reads.filter((c) => c.endsWith('@D')).length).toBeGreaterThan(0)
-    expect(reads.filter((c) => !c.endsWith('@D'))).toEqual(['entryPoints:bob@example.net', 'entryPoints:bob@example.net'])
+    // Within the new document only, each member once, and no full sync
+    expect(reads).toEqual(['entryPoints:bob@D', 'entryPoints:bob@D'])
+    expect(t.stack.sent.slice(sent).map((it) => it.op)).toEqual(['remove'])
     expect(t.docs.roleOf('D', 'bob')).toBe('editor')
+
+    const after = t.stack.sent.length
+    await t.emit(DRIVE.driveState, { ...state, at: at(7) })
+    expect(t.stack.sent.slice(after)).toEqual([])
   })
 
   // The state is the full list: leaving out a member who should be there takes the document away from her
