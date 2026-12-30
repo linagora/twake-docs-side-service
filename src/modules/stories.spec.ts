@@ -847,6 +847,17 @@ describe('batches and the resynchronisation', () => {
     expect(batches([sync(1), sync(1), sync(1)], 2).map((b) => b.length)).toEqual([2, 1])
   })
 
+  it('a sync longer than the stack takes is not sent, and the night counts it as a failure', async () => {
+    const t = setup()
+    for (let i = 0; i <= 10_000; i++) t.docs.addDoc(`d${i}`, `d${i}`, { accesses: { alice: 'owner' } })
+    t.docs.addDoc('B', 'B', { accesses: { bob: 'owner' } })
+    const report = await t.resync.run()
+    expect(report.failures).toBe(1)
+    const synced = t.stack.sent.filter((it) => it.op === 'sync').map((it) => it.instance)
+    expect(synced).toContain(BOB)
+    expect(synced).not.toContain(ALICE)
+  })
+
   it('B7, F4: the night puts back a pointer removed by hand and takes away an extra one', async () => {
     const t = setup(2)
     t.docs.addDoc('A', 'A', { accesses: { alice: 'owner', bob: 'reader' } })

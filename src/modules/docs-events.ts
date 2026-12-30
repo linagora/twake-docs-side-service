@@ -117,7 +117,10 @@ export const docsRoutes = (deps: {
       const known = owner?.workplace_fqdn || (owner?.email ? await directory.locate(owner.email) : null)
       // The host as the stack takes it: the directory may write it otherwise than Drive
       const home = known ? asHost(known) : null
-      if (!home) return pointers.reconcile([{ sub: creator, email: owner?.email }], doc.id)
+      if (!home) {
+        await pointers.reconcile([{ sub: creator, email: owner?.email }], doc.id)
+        return
+      }
       const name = pointerName(doc.title ?? '', options.suffix)
       if (asHost(doc.placement.instance) === home) {
         await pointers.send([{ op: 'ensure', instance: home, externalId: doc.id, name, role: 'owner', dirId: doc.placement.dir_id, proof: doc.placement.proof }])
