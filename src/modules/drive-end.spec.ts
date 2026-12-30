@@ -1,5 +1,5 @@
 import pino from 'pino'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { FakeDirectory } from '../directory/directory.ts'
 import { DRIVE } from '../events/topology.ts'
 import { FakeDocs } from '../product/fake.ts'
@@ -58,6 +58,12 @@ describe('the end of a drive whose state names its owner', () => {
     const reads = t.docs.calls.slice(before).filter((c) => c.startsWith('entryPoints:'))
     // She and the member who lost it, within N, twice as in any reconcile
     expect(reads).toEqual(['entryPoints:bob,alice@example.net@N', 'entryPoints:bob,alice@example.net@N'])
+  })
+
+  it('reads the address of the owner, sent with a trailing slash, as her instance', async () => {
+    const sent = vi.spyOn(t.docs, 'putSourceMembers')
+    await t.state(ended(2, { owner: { ...owner, member: `https://${ALICE}/` } }))
+    expect(sent.mock.calls[0]![3]).toMatchObject({ workplace_fqdn: ALICE })
   })
 
   it('gives nothing back to an owner who lost the document since', async () => {
