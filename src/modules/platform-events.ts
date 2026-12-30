@@ -1,6 +1,7 @@
+import { DeadLetterError } from '@linagora/rabbitmq-client'
 import { z } from 'zod'
 import type { Logger } from 'pino'
-import type { Incoming } from '../events/envelope.ts'
+import { MalformedEventError, type Incoming } from '../events/envelope.ts'
 import type { Handler } from '../events/router.ts'
 import { DRIVE, PLATFORM } from '../events/topology.ts'
 import type { Docs, Member } from '../product/port.ts'
@@ -27,6 +28,13 @@ const settingsUpdated = z.object({
     language: z.string().optional().nullable(),
     timezone: z.string().optional().nullable()
   })
+})
+
+/** `b2b.member.updated` of ldap-rest: only the message of a new mail names the previous one */
+const memberUpdated = z.object({
+  timestamp: z.union([z.number(), z.string()]).optional(),
+  email: z.string().optional(),
+  previousEmail: z.string().optional()
 })
 
 const groupMember = z.object({ username: z.string().optional(), email: z.string().min(1), workplaceFqdn: z.string().optional() })
@@ -60,12 +68,15 @@ const driveState = z.object({
 })
 
 /** A time of the event, for the guards of Docs: the platform gives seconds or a date. */
-const timeOf = (value: string | number | undefined, event: Incoming): string => {
+const dateOf = (value: string | number | undefined): string | null => {
   const date = typeof value === 'number' ? new Date(value < 1e12 ? value * 1000 : value) : value ? new Date(value) : null
-  // A date past the year 9999 is written "+020260-…", which Docs cannot read: the time of the event stands for it
+  // A date past the year 9999 is written "+020260-…", which Docs cannot read
   if (date && !Number.isNaN(date.getTime()) && date.getUTCFullYear() >= 1 && date.getUTCFullYear() <= 9999) return date.toISOString()
-  return event.time ?? new Date().toISOString()
+  return null
 }
+
+/** The date of the message, else the time of the event stands for it */
+const timeOf = (value: string | number | undefined, event: Incoming): string => dateOf(value) ?? event.time ?? new Date().toISOString()
 
 export const platformRoutes = (deps: {
   docs: Docs
@@ -125,8 +136,8 @@ export const platformRoutes = (deps: {
       } catch (err) {
         // The e-mail is another person's: no retry will change that
         if (err instanceof DocsError && err.status === 409) {
-          logger.warn({ sub }, 'an account whose e-mail belongs to another person: skipped')
-          return
+          logger.warn({ sub }, 'user.created refused by Docs: its e-mail leads to the account of another person; sent to the dead letter queue, to be played again once the link of that e-mail is removed by hand')
+          throw new DeadLetterError(err.message, { cause: err })
         }
         throw err
       }
@@ -142,6 +153,21 @@ export const platformRoutes = (deps: {
         timezone: s.payload.timezone ?? null,
         updatedAt: timeOf(s.timestamp, event)
       })
+    },
+    [PLATFORM.memberUpdated]: async (event) => {
+      const m = parse(memberUpdated, event)
+      // A removed mail leaves nothing to follow
+      if (!m.previousEmail || !m.email) return
+      // Only its date orders a change against the others: "now" could pass a later one
+      const asOf = dateOf(m.timestamp)
+      if (!asOf) throw new MalformedEventError(`${event.type}: a new mail without a readable timestamp`)
+      const { documents } = await docs.changeEmail({ previousEmail: m.previousEmail, email: m.email, asOf }).catch((err: unknown) => {
+        if (!(err instanceof DocsError) || err.status !== 409) throw err
+        // Never merged by the service: the person signed in under the new e-mail before the change reached Docs
+        logger.warn({ type: event.type }, 'two Docs accounts hold the e-mails of one person: sent to the dead letter queue, to be merged by hand')
+        throw new DeadLetterError(err.message, { cause: err })
+      })
+      await pointers.reconcile(touched(documents))
     },
     [PLATFORM.groupCreated]: groupChanged('add'),
     [PLATFORM.groupMemberAdded]: groupChanged('add'),

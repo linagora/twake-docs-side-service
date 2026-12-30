@@ -1,3 +1,4 @@
+import { DeadLetterError } from '@linagora/rabbitmq-client'
 import pino from 'pino'
 import { describe, expect, it, vi } from 'vitest'
 import { createDirectory, DirectoryError, FakeDirectory } from '../directory/directory.ts'
@@ -438,12 +439,12 @@ describe('names, titles and ids (C9, minors)', () => {
     await expect(t.emit(DRIVE.fileTrashed, { id: 'f', instance: ALICE, name: 'D.docs-note', metadata: { externalId: 'D', externalRole: 'owner' }, actor: { sub: 'alice' }, written_by: 'drive', updated_at: 'yesterday' })).rejects.toMatchObject({ name: 'MalformedEventError' })
   })
 
-  it('an e-mail of another person for a new account is acknowledged, not delivered again', async () => {
+  it('an e-mail of another person for a new account goes to the dead letters', async () => {
     const t = setup()
     t.docs.ensureUser = async () => {
       throw new DocsError(409, 'email of another person', undefined, true)
     }
-    await expect(t.emit(PLATFORM.userCreated, { twakeId: 'zed', internalEmail: 'zed@example.net', workplaceFqdn: 'zed.example.net' })).resolves.toBeUndefined()
+    await expect(t.emit(PLATFORM.userCreated, { twakeId: 'zed', internalEmail: 'zed@example.net', workplaceFqdn: 'zed.example.net' })).rejects.toBeInstanceOf(DeadLetterError)
   })
 })
 
@@ -1250,5 +1251,57 @@ describe('the pointers of another app are not the service’s', () => {
     await t.emit(type, { ...other, id: 'p', drive_id: 'team', from: { id: 'p', instance: BOB, dir_id: 'a', actor: { sub: 'bob' } } })
     expect(t.stack.sent).toEqual([])
     expect(t.docs.calls).toEqual([])
+  })
+})
+
+describe('a new e-mail from the directory', () => {
+  const NEW = 'bob.new@example.net'
+  const newMail = (extra: object = {}) => ({ organizationId: 'acme', username: 'bob', email: NEW, previousEmail: 'bob@example.net', timestamp: at(1), ...extra })
+
+  it('moves the person in Docs to the new e-mail, at the date of the event', async () => {
+    const t = setup()
+    const change = vi.spyOn(t.docs, 'changeEmail')
+    await t.emit(PLATFORM.memberUpdated, newMail())
+    expect(change).toHaveBeenCalledWith({ previousEmail: 'bob@example.net', email: NEW, asOf: at(1) })
+    expect(t.docs.people.get('bob')?.email).toBe(NEW)
+  })
+
+  it('the people whose access changed get their pointers', async () => {
+    const t = setup()
+    const bob = { sub: 'bob', email: NEW, workplace_fqdn: BOB, role: 'editor' as const }
+    vi.spyOn(t.docs, 'changeEmail').mockResolvedValue({ changed: true, documents: [{ document_id: 'D', member_count: 1, changed: [bob], removed: [] }] })
+    const reconcile = vi.spyOn(t.pointers, 'reconcile')
+    await t.emit(PLATFORM.memberUpdated, newMail())
+    expect(reconcile).toHaveBeenCalledWith([expect.objectContaining({ email: NEW })])
+  })
+
+  it('a message without the previous e-mail, or for a removed mail, changes nothing', async () => {
+    const t = setup()
+    await t.emit(PLATFORM.memberUpdated, newMail({ previousEmail: undefined, displayName: 'Bob' }))
+    await t.emit(PLATFORM.memberUpdated, newMail({ email: '' }))
+    expect(t.docs.calls).toEqual([])
+  })
+
+  it('a new mail without a date it can read is malformed: only its date orders it against the others', async () => {
+    const t = setup()
+    for (const timestamp of [undefined, 'yesterday']) {
+      await expect(t.emit(PLATFORM.memberUpdated, newMail({ timestamp }))).rejects.toBeInstanceOf(MalformedEventError)
+    }
+    expect(t.docs.calls).toEqual([])
+  })
+
+  it('two accounts, one on each e-mail, go to the dead letter queue and are not merged', async () => {
+    const t = setup()
+    t.docs.addUser('bob-again', NEW)
+    await expect(t.emit(PLATFORM.memberUpdated, newMail())).rejects.toBeInstanceOf(DeadLetterError)
+    expect([t.docs.people.get('bob')?.email, t.docs.people.get('bob-again')?.email]).toEqual(['bob@example.net', NEW])
+  })
+
+  it('the client posts the change to the twake app', async () => {
+    const sent: { url: string; body: unknown }[] = []
+    const fetch = (async (url: string, init: RequestInit) => (sent.push({ url, body: JSON.parse(init.body as string) }), new Response('{"changed":true,"documents":[]}', { status: 200 }))) as unknown as typeof globalThis.fetch
+    const docs = createDocsClient({ baseUrl: 'http://docs', token: 't', fetch })
+    expect(await docs.changeEmail({ previousEmail: 'bob@example.net', email: NEW, asOf: at(1) })).toEqual({ changed: true, documents: [] })
+    expect(sent).toEqual([{ url: 'http://docs/twake/users/email/', body: { previous_email: 'bob@example.net', email: NEW, as_of: at(1) } }])
   })
 })

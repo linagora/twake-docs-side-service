@@ -109,3 +109,10 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Decided by: an agent session (Claude Code), 2026-12-30, to be confirmed by Crash-- (CTO)
 - Why: a full `sync` of the person read before Docs had the copy, so without it, came later than the gesture: the stack destroyed the file of the copy, and the next `sync` made another one in the Docs folder.
 - Scope: a name given to the file in Drive before Docs answered is replaced at once by the title of the copy, where the next full `sync` replaced it before. The grant of the drive keeps the date of the gesture.
+
+## 2026-12-30, [Architecture] A new mail in the directory moves the person in Docs
+
+- Decision: the service listens to `b2b.member.updated` and, for the message of a new mail (`email` and `previousEmail`), asks Docs to move the person to the new e-mail at the date of the message (`POST /twake/users/email/`), then brings the pointers of the people whose access changed in step. A message without `previousEmail`, or with an empty `email`, does nothing. A new mail without a readable date is malformed and goes to the dead letter queue: only its date orders it against the other changes. When Docs answers 409 (two accounts, one on each e-mail), the message goes to the dead letter queue with a warning: the service never merges two accounts. A `user.created` that Docs refuses with a 409 (its e-mail leads to the account of another person) also goes to the dead letter queue with a warning, to be played again once the link of that e-mail is removed by hand.
+- Decided by: following the change of e-mail, Crash-- (CTO), 2026-12-30. The dead letter on a 409 or without a date: an agent session (Claude Code), 2026-12-30, to be confirmed by Crash-- (CTO).
+- Why: Docs finds a person by their e-mail, and the directory is the only one to know the former one.
+- Scope: deploy the route of Docs (`POST /twake/users/email/`), then this service, then the directory that publishes `previousEmail`. A directory first gives a 404 on each change, which ends in the dead letter queue and is to be played again by hand.
