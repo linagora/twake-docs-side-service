@@ -152,12 +152,19 @@ export class FakeStack implements Stack {
       if (it.op !== 'sync' && !!it.refusedDirId !== (it.op === 'ensure' && !!it.fileId && !!it.dirId))
         throw new Error('refusedDirId goes on an ensure with a fileId and a dirId, and on no other')
       if (it.op === 'sync') this.applySync(it)
-      else this.apply(it)
+      else if (!this.missesFile(it)) this.apply(it)
     }
   }
 
   private ownsDriveOf(instance: string, pointer: StackPointer) {
     return !!pointer.driveId && this.drives.get(pointer.driveId)?.owner === instance
+  }
+
+  /** As the stack: an ensure by fileId never makes a file, and a file in the trash takes it only while it is a copy waiting for its document. */
+  private missesFile(it: PointerItem) {
+    if (it.op !== 'ensure' || !it.fileId) return false
+    const file = this.files.get(it.instance)?.get(it.fileId)
+    return !file || (file.trashed && !file.copyOf)
   }
 
   private applySync(it: SyncItem) {

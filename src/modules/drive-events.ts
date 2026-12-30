@@ -252,7 +252,11 @@ export const driveRoutes = (deps: {
       await pointers.send([{ op: 'remove', instance: f.instance, externalId, fileId: f.id }])
       return null
     }
-    await pointers.send([{ op: 'ensure', instance: f.instance, externalId: copy.id, fileId: f.id, name: pointerName(title, options.suffix), role: 'owner', onlyIfExists: true }], f.updated_at)
+    // Dated now, not by the gesture: a full sync read before Docs made the copy would destroy the file. So a copy made
+    // by an earlier delivery takes the title Docs holds: it may have been renamed since
+    const asOf = new Date().toISOString()
+    const current = copy.created ? title : ((await documentOf(docs, copy.id))?.title ?? title)
+    await pointers.send([{ op: 'ensure', instance: f.instance, externalId: copy.id, fileId: f.id, name: pointerName(current, options.suffix), role: 'owner', onlyIfExists: true }], asOf)
     // Writing a file that exists emits no file.created: the drive gets its grant here (C2)
     if (f.drive_id) await docs.poseDriveGrant(copy.id, { copyKey: key }, f.updated_at, driveOf(f.instance, f.drive_id, f.drive_name))
     return copy.id
@@ -397,8 +401,13 @@ export const driveRoutes = (deps: {
         return
       }
       if (from.instance !== f.instance) {
-        // The stack copies no metadata to another instance: the pointer takes them back
-        await pointers.send([{ op: 'ensure', instance: f.instance, externalId, fileId: f.id, name, role: arrived ? undefined : role }], f.updated_at)
+        // The stack copies no metadata to another instance: the pointer takes them back. On a copy this follows the
+        // ensure of the copy, dated now: dated by the gesture, the stack would ignore it. Dated now, it takes the title
+        // Docs holds, as the move may be handled again after a rename
+        const isCopy = !!meta(f, 'externalCopyOf')
+        const asOf = isCopy ? new Date().toISOString() : f.updated_at
+        const doc = isCopy ? await documentOf(docs, externalId) : null
+        await pointers.send([{ op: 'ensure', instance: f.instance, externalId, fileId: f.id, name: doc ? pointerName(doc.title, options.suffix) : name, role: arrived ? undefined : role }], asOf)
       }
       if (!arrived) {
         const here = await peopleHere(f, externalId)
